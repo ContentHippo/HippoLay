@@ -1162,7 +1162,15 @@ public sealed class DashboardForm : Form
         g.DrawString(heroStr, valFont, valBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
 
         float subY = heroY + valFont.Height + 2;
-        if (!_metrics.CpuTempC.HasValue && !_settings.SafeAntiCheatMode && !Program.IsRunningAsAdministrator() && subY + Px(22) <= rect.Bottom - 32)
+        if (!_metrics.CpuTempC.HasValue && _settings.SafeAntiCheatMode && subY + Px(22) <= rect.Bottom - 32)
+        {
+            DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, (int)Px(134), (int)Px(22)), "Safe Mode (Enable)", palette.Secondary, true, () =>
+            {
+                _settings.SafeAntiCheatMode = false;
+                ApplyThemeChange();
+            });
+        }
+        else if (!_metrics.CpuTempC.HasValue && !_settings.SafeAntiCheatMode && !Program.IsRunningAsAdministrator() && subY + Px(22) <= rect.Bottom - 32)
         {
             DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, (int)Px(112), (int)Px(22)), "Enable Temps", palette.Secondary, true, Program.EnableOneTimeElevatedSensors);
         }
@@ -1170,7 +1178,8 @@ public sealed class DashboardForm : Form
         {
             using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var muted = new SolidBrush(TextMutedColor);
-            g.DrawString(_metrics.CpuName, subFont, muted, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
+            string cpuSub = _metrics.CpuTempC.HasValue ? _metrics.CpuName : $"{_metrics.CpuName} · No Sensor";
+            g.DrawString(cpuSub, subFont, muted, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
         }
 
         DrawMetricLoadBar(g, rect, "LOAD", _metrics.CpuUsagePct, _smoothedCpuLoad, palette.Secondary);
@@ -2052,7 +2061,7 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 380, "Update Source (GitHub Only)",
+        DrawSettingRowHeader(g, x, y, w - 380, "Update Source",
             string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);
         DrawActionLink(g, new Rectangle(x + w - 368, y + 2, 108, 28), "Patch Notes", palette.Secondary, false, () => ShowPatchNotesDialog(false));
         DrawActionLink(g, new Rectangle(x + w - 252, y + 2, 116, 28), "Set Source...", palette.Secondary, false, OpenUpdateSourceDialog);
@@ -2743,7 +2752,7 @@ public sealed class DashboardForm : Form
             Font = new Font("Arial", 9.5f)
         };
 
-        var lbl = new Label { Text = "Enter GitHub repo (owner/repo, e.g. ContentHippo/HippoLay):", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
+        var lbl = new Label { Text = "Enter update source (e.g. ContentHippo/HippoLay):", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
         var txt = new TextBox { Text = _settings.UpdateManifestUrl, Location = new Point(16, 40), Width = 412, BackColor = Color.FromArgb(24, 30, 42), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
         var btnSave = new Button { Text = "Save", Location = new Point(340, 82), Width = 88, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0x8B, 0xC5, 0x3F), ForeColor = Color.Black };
         btnSave.FlatAppearance.BorderSize = 0;

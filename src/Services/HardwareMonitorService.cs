@@ -30,6 +30,7 @@ public sealed class HardwareMonitorService : IDisposable
     private string? _cpuName;
     private bool _opened;
     private bool _disposed;
+    private bool _cpuDiagLogged;
 
     public HardwareMonitorService(bool safeAntiCheatMode = false)
     {
@@ -100,6 +101,12 @@ public sealed class HardwareMonitorService : IDisposable
         }
 
         cpuTemp ??= ReadWindowsAcpiThermalZoneTemp();
+
+        if (cpuTemp is null && !_cpuDiagLogged)
+        {
+            _cpuDiagLogged = true;
+            LogCpuDiagnosticsOnce();
+        }
 
         if (gpuTemp is null || gpuLoad is null)
         {
@@ -544,22 +551,71 @@ public sealed class HardwareMonitorService : IDisposable
     {
         lock (_sync)
         {
+            float? secondary = null;
             foreach (IHardware hw in _computer.Hardware)
             {
                 if (hw.HardwareType != HardwareType.Motherboard) continue;
                 foreach (ISensor s in EnumerateAllSensors(hw))
                 {
-                    if (s.SensorType == SensorType.Temperature && s.Value is > 10f and < 115f &&
-                        (s.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
-                         s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
-                         s.Name.Contains("System", StringComparison.OrdinalIgnoreCase)))
+                    if (s.SensorType != SensorType.Temperature || s.Value is not (> 10f and < 115f)) continue;
+                    if (s.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.Contains("Socket", StringComparison.OrdinalIgnoreCase))
                     {
                         return s.Value.Value;
                     }
+
+                    if (secondary is null &&
+                        (s.Name.Contains("System", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("VRM", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("MOS", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        secondary = s.Value.Value;
+                    }
                 }
             }
+            return secondary;
         }
-        return null;
+    }
+
+    private void LogCpuDiagnosticsOnce()
+    {
+        try
+        {
+            lock (_sync)
+            {
+                if (!_opened)
+                {
+                    AppLogger.Info("CPU temp null: LibreHardwareMonitor not opened.");
+                    return;
+                }
+
+                var sb = new System.Text.StringBuilder();
+                foreach (IHardware hw in _computer.Hardware)
+                {
+                    if (hw.HardwareType is not (HardwareType.Cpu or HardwareType.Motherboard)) continue;
+                    sb.Append($"{hw.HardwareType}:{hw.Name}[");
+                    int count = 0;
+                    foreach (ISensor s in EnumerateAllSensors(hw))
+                    {
+                        if (s.SensorType == SensorType.Temperature)
+                        {
+                            if (count++ > 0) sb.Append(", ");
+                            sb.Append($"{s.Name}={s.Value?.ToString("0.0") ?? "null"}");
+                        }
+                    }
+                    sb.Append("]; ");
+                }
+                AppLogger.Info($"CPU temp null diag (IsCpuEnabled={_computer.IsCpuEnabled}, IsMoboEnabled={_computer.IsMotherboardEnabled}): {sb}");
+            }
+        }
+        catch
+        {
+            // Ignore diagnostic logging errors
+        }
     }
 
     private void TryReadNvidiaSmi(out float? tempC, out float? loadPct)

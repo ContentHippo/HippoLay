@@ -397,6 +397,11 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.4", "2026-12-18",
+        [
+            "Broadened motherboard SuperIO/CPU temperature fallbacks (Tctl, Tdie, Core, Socket, VRM) and added one-time CPU sensor diagnostics to hippolay.log.",
+            "Added Safe Mode status/action on CPU card when temps are disabled and cleaned Update Source label in Settings."
+        ]),
         new PatchNoteEntry("v2.10.3", "2026-12-18",
         [
             "Fixed GitHub Release .exe download bug where /releases/download/ URLs were rewritten to API JSON."
