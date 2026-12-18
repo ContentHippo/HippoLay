@@ -39,12 +39,9 @@ public sealed class SettingsService
                 OverlaySettings? loaded = JsonSerializer.Deserialize<OverlaySettings>(json, SerializerOptions);
                 if (loaded is not null)
                 {
-                    // Migrate empty or legacy Google Drive IDs to ContentHippo/HippoLay GitHub Releases
+                    // Enforce GitHub-only update source (default: ContentHippo/HippoLay)
                     if (string.IsNullOrWhiteSpace(loaded.UpdateManifestUrl) ||
-                        loaded.UpdateManifestUrl.Contains("1c4132zD8fScANvW3Kbc4FEcAjvTuiCVE", StringComparison.OrdinalIgnoreCase) ||
-                        loaded.UpdateManifestUrl.Contains("14G2TqphoJD5Hx3OCn5usIQeJJA9JYyG6", StringComparison.OrdinalIgnoreCase) ||
-                        loaded.UpdateManifestUrl.Contains("1S0odZkTP6h9qc1ffeWZp7PLRwe4ASQhZ", StringComparison.OrdinalIgnoreCase) ||
-                        loaded.UpdateManifestUrl.Contains("drive.google.com", StringComparison.OrdinalIgnoreCase))
+                        !UpdateService.IsAllowedGitHubSource(loaded.UpdateManifestUrl))
                     {
                         loaded.UpdateManifestUrl = "ContentHippo/HippoLay";
                     }
@@ -92,6 +89,18 @@ public static class UpdateService
     public static Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(2, 2, 0, 0);
 
+    public static bool IsAllowedGitHubSource(string input)
+    {
+        if (TryExtractGitHubRepo(input, out _)) return true;
+        if (Uri.TryCreate(input.Trim(), UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps)
+        {
+            return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
     public static string NormalizeDownloadUrl(string input)
     {
         string trimmed = input.Trim();
@@ -106,7 +115,12 @@ public static class UpdateService
             return $"https://api.github.com/repos/{ownerRepo}/releases/latest";
         }
 
-        return trimmed;
+        if (IsAllowedGitHubSource(trimmed))
+        {
+            return trimmed;
+        }
+
+        return string.Empty;
     }
 
     public static bool TryExtractGitHubRepo(string input, out string ownerRepo)
@@ -257,7 +271,13 @@ public static class UpdateService
 
         try
         {
-            using (var req = new HttpRequestMessage(HttpMethod.Get, NormalizeDownloadUrl(downloadUrl)))
+            string safeUrl = NormalizeDownloadUrl(downloadUrl);
+            if (string.IsNullOrEmpty(safeUrl))
+            {
+                return (false, "Blocked: Updates are restricted to GitHub only.");
+            }
+
+            using (var req = new HttpRequestMessage(HttpMethod.Get, safeUrl))
             {
                 req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.2");
                 using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -378,6 +398,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.2", "2026-12-18",
+        [
+            "Locked auto-updater strictly to GitHub (github.com / api.github.com / githubusercontent.com) and blocked all non-GitHub update sources."
+        ]),
         new PatchNoteEntry("v2.10.1", "2026-12-18",
         [
             "Dashboard GPU and CPU cards now display detected hardware model names (e.g. RX 6900 XT, Ryzen / Core CPU) via LibreHardwareMonitor & Windows Registry.",

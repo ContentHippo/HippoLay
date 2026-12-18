@@ -2052,8 +2052,8 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 380, "Update Source (GitHub / URL)",
-            string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "Set owner/repo (e.g. user/HippoLay)" : _settings.UpdateManifestUrl);
+        DrawSettingRowHeader(g, x, y, w - 380, "Update Source (GitHub Only)",
+            string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);
         DrawActionLink(g, new Rectangle(x + w - 368, y + 2, 108, 28), "Patch Notes", palette.Secondary, false, () => ShowPatchNotesDialog(false));
         DrawActionLink(g, new Rectangle(x + w - 252, y + 2, 116, 28), "Set Source...", palette.Secondary, false, OpenUpdateSourceDialog);
         DrawActionLink(g, new Rectangle(x + w - 128, y + 2, 128, 28), "Check Updates", palette.Primary, true, () => CheckForUpdatesRequested?.Invoke());
@@ -2743,7 +2743,7 @@ public sealed class DashboardForm : Form
             Font = new Font("Arial", 9.5f)
         };
 
-        var lbl = new Label { Text = "Enter GitHub repo (owner/repo) or direct release JSON URL:", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
+        var lbl = new Label { Text = "Enter GitHub repo (owner/repo, e.g. ContentHippo/HippoLay):", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
         var txt = new TextBox { Text = _settings.UpdateManifestUrl, Location = new Point(16, 40), Width = 412, BackColor = Color.FromArgb(24, 30, 42), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
         var btnSave = new Button { Text = "Save", Location = new Point(340, 82), Width = 88, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0x8B, 0xC5, 0x3F), ForeColor = Color.Black };
         btnSave.FlatAppearance.BorderSize = 0;
