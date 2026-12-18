@@ -296,7 +296,11 @@ public sealed class DashboardForm : Form
 
             if (_fpsSessionSamples.Count >= 600) _fpsSessionSamples.RemoveAt(0);
             _fpsSessionSamples.Add(liveFps);
-            if (_fpsSessionSamples.Count >= 10)
+            if (metrics.OnePctLowFps is > 0)
+            {
+                _onePctLowFps = metrics.OnePctLowFps.Value;
+            }
+            else if (_fpsSessionSamples.Count >= 10)
             {
                 int[] sorted = _fpsSessionSamples.ToArray();
                 Array.Sort(sorted);
@@ -1157,11 +1161,22 @@ public sealed class DashboardForm : Form
         using var heroBrush = new SolidBrush(_metrics.Fps.HasValue ? TextMainColor : TextMutedColor);
         g.DrawString(fpsStr, heroFont, heroBrush, textX - 2, rect.Top + Px(30), StringFormat.GenericTypographic);
 
-        string ftStr = _metrics.Fps is > 0
-            ? $"{(1000.0 / _metrics.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture)} ms"
-            : "IDLE";
-        using var ftFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        g.DrawString(ftStr, ftFont, accentBrush, textX, rect.Bottom - Px(26), StringFormat.GenericTypographic);
+        double? dispFtMs = _metrics.FrameTimeMs.HasValue
+            ? _metrics.FrameTimeMs.Value
+            : (_metrics.Fps is > 0 ? 1000.0 / _metrics.Fps.Value : null);
+        if (!_metrics.IsEtwActive && !_settings.SafeAntiCheatMode)
+        {
+            DrawActionLink(g, new Rectangle(textX - 4, rect.Bottom - (int)Px(30), (int)Px(118), 22),
+                "Enable FPS", palette.Secondary, true, Program.EnableOneTimeElevatedSensors);
+        }
+        else
+        {
+            string ftStr = dispFtMs.HasValue
+                ? $"{dispFtMs.Value.ToString("0.0", CultureInfo.InvariantCulture)} ms"
+                : "IDLE";
+            using var ftFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+            g.DrawString(ftStr, ftFont, accentBrush, textX, rect.Bottom - Px(26), StringFormat.GenericTypographic);
+        }
 
         // Circular Frame-Time Ring (Concept 1 Hybrid)
         if (rect.Width >= 480 && rect.Height >= 130)
@@ -1171,7 +1186,7 @@ public sealed class DashboardForm : Form
             int ringY = rect.Top + (rect.Height - ringSz) / 2 + 4;
             float ftRatio = _metrics.Fps is > 0 ? Math.Clamp(_metrics.Fps.Value / (float)Math.Max(60, _settings.FpsTargetCap), 0f, 1f) : 0f;
             DrawCircularRingGauge(g, new Rectangle(ringX, ringY, ringSz, ringSz), ftRatio, palette.Primary, palette.Secondary,
-                _metrics.Fps is > 0 ? $"{(1000.0 / _metrics.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture)} ms" : "-- ms", "FRAME TIME");
+                dispFtMs.HasValue ? $"{dispFtMs.Value.ToString("0.0", CultureInfo.InvariantCulture)} ms" : "-- ms", "FRAME TIME");
         }
 
         // Right side: Reset + HUD badge + 1% Low / Min / Avg / Max + Sparkline
@@ -2631,6 +2646,16 @@ public sealed class DashboardForm : Form
             Services.AppLogger.Error("DashboardForm.UninstallHippoLay", ex);
             MessageBox.Show(this, $"Could not launch uninstaller: {ex.Message}", "HippoLay Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    public void ResetFpsStatsForNewGame()
+    {
+        _minFps = int.MaxValue;
+        _maxFps = 0;
+        _fpsSum = 0;
+        _fpsSamples = 0;
+        _onePctLowFps = 0;
+        _fpsSessionSamples.Clear();
     }
 
     private void ResetSessionStats()

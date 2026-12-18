@@ -1,41 +1,68 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
 
 namespace HippoLay.Services;
 
+public readonly record struct FpsSample(int? Fps, int? OnePctLowFps, double? FrameTimeMs);
+
 /// <summary>
-/// PresentMon-style ETW FPS monitor (zero DLL injection, anti-cheat safe).
-/// Consumes Microsoft-Windows-DXGI (DX10/11/12), Microsoft-Windows-D3D9 (DX9),
-/// and Microsoft-Windows-DxgKrnl (Vulkan/OpenGL fallback) present events.
+/// PresentMon-grade ETW FPS monitor (zero DLL injection, anti-cheat safe).
+/// Uses hardware kernel QPC timestamps (TimeStampRelativeMSec), DXGI/D3D9 PresentStart->PresentStop
+/// pairing (filtering DXGI_PRESENT_TEST, WAS_STILL_DRAWING, and OCCLUDED), per-SwapChain stream
+/// isolation, and filtered DxgKrnl Present_V1 fallback for Vulkan/OpenGL.
 /// </summary>
 public sealed class EtwFpsMonitorService : IDisposable
 {
     private const string SessionName = "HippoLay-ETW-FPS";
 
-    // Official Windows ETW Provider GUIDs (verified via wevtutil)
+    // Official Windows ETW Provider GUIDs
     private static readonly Guid DxgiProviderGuid = new("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
     private static readonly Guid D3D9ProviderGuid = new("783ACA0A-790E-4D7F-8451-AA850511C6B9");
     private static readonly Guid DxgKrnlProviderGuid = new("802EC45A-1E99-4B83-9920-87C98277BA9D");
 
-    // Present Event IDs
+    // DXGI Event IDs
     private const int DxgiPresentStartId = 42;
-    private const int DxgiPresentMultiplaneOverlayStartId = 55;
+    private const int DxgiPresentStopId = 43;
+    private const int DxgiPresentMpoStartId = 55;
+    private const int DxgiPresentMpoStopId = 56;
+
+    // D3D9 Event IDs
     private const int D3D9PresentStartId = 1;
+    private const int D3D9PresentStopId = 2;
+
+    // DxgKrnl Event IDs & Keyword
     private const int DxgKrnlPresentInfoId = 184;
+    private const ulong DxgKrnlPresentKeyword = 0x08000000UL;
+
+    // DXGI & D3D9 Flags / Status codes
+    private const uint DxgiPresentTestFlag = 0x00000001u;
+    private const uint DxgiStatusOccluded = 0x087A0001u;
+    private const uint DxgiStatusPresentRequired = 0x087A002Fu;
+    private const uint D3D9StatusOccluded = 0x08760878u;
+
+    // D3DKMT_PRESENTFLAGS (from Windows dxgkrnl.sys TDH manifest)
+    // Valid real display presents: Blt(0x1) | Flip(0x4) | RedirectedFlip(0x8000) | RedirectedBlt(0x10000) | FlipStereo(0x20000)
+    private const uint DxgkValidPresentMask = 0x00038005u;
+    // Ignore non-display tokens: FlipDoNotFlip(0x8) | PresentToBitmap(0x4000) | PresentHistoryTokenOnly(0x200000) | CrossAdapter(0x4000000)
+    private const uint DxgkIgnorePresentMask = 0x04204008u;
 
     private const double RollingWindowMs = 1000.0;
-    private const double StaleProcessMs = 2000.0;
+    private const double StaleWallMs = 2200.0;
 
     private readonly int _ownPid = Environment.ProcessId;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Stopwatch _wallClock = Stopwatch.StartNew();
     private readonly ConcurrentDictionary<int, ProcessFrameCounter> _counters = new();
+    private readonly ConcurrentDictionary<int, PendingApiPresent> _pendingDxgi = new();
+    private readonly ConcurrentDictionary<int, PendingApiPresent> _pendingD3D9 = new();
 
     private TraceEventSession? _session;
     private Thread? _etwThread;
     private volatile bool _isRunning;
     private volatile bool _disposed;
+    private long _lastCleanupTick;
 
     public bool IsActive => _isRunning;
 
@@ -47,7 +74,7 @@ public sealed class EtwFpsMonitorService : IDisposable
         }
 
         return _counters.TryGetValue(pid, out ProcessFrameCounter? counter)
-            && !counter.IsStale(_clock.Elapsed.TotalMilliseconds);
+            && !counter.IsStale(_wallClock.Elapsed.TotalMilliseconds);
     }
 
     public void Start()
@@ -61,7 +88,7 @@ public sealed class EtwFpsMonitorService : IDisposable
         {
             Name = "EtwFpsMonitorThread",
             IsBackground = true,
-            Priority = ThreadPriority.BelowNormal
+            Priority = ThreadPriority.AboveNormal
         };
         _etwThread.Start();
     }
@@ -70,7 +97,6 @@ public sealed class EtwFpsMonitorService : IDisposable
     {
         try
         {
-            // Clean up any orphaned session from an abnormal previous exit
             using (var stale = TraceEventSession.GetActiveSession(SessionName))
             {
                 stale?.Stop(noThrow: true);
@@ -78,23 +104,28 @@ public sealed class EtwFpsMonitorService : IDisposable
 
             _session = new TraceEventSession(SessionName)
             {
-                StopOnDispose = true
+                StopOnDispose = true,
+                BufferSizeMB = 16,
+                BufferQuantumKB = 16
             };
 
-            // Tight keyword masks keep ETW CPU overhead near 0%
+            // Tight kernel keyword filters: DXGI Events (0x2), D3D9 Events (0x2), DxgKrnl Present-only (0x08000000)
             _session.EnableProvider(DxgiProviderGuid, TraceEventLevel.Informational, matchAnyKeywords: 0x2);
             _session.EnableProvider(D3D9ProviderGuid, TraceEventLevel.Informational, matchAnyKeywords: 0x2);
-            _session.EnableProvider(DxgKrnlProviderGuid, TraceEventLevel.Informational, matchAnyKeywords: 0x1);
+            _session.EnableProvider(DxgKrnlProviderGuid, TraceEventLevel.Informational, matchAnyKeywords: DxgKrnlPresentKeyword);
 
-            // Use UnhandledEvents to avoid TDH manifest payload parsing overhead
             _session.Source.UnhandledEvents += OnRawTraceEvent;
             _isRunning = true;
+            AppLogger.Info("ETW FPS session started.");
 
             _session.Source.Process();
         }
-        catch
+        catch (Exception ex)
         {
-            // Swallow ETW startup/stop exceptions cleanly
+            if (!_disposed)
+            {
+                AppLogger.Error("ETW FPS session failed to start", ex);
+            }
         }
         finally
         {
@@ -112,68 +143,146 @@ public sealed class EtwFpsMonitorService : IDisposable
 
         Guid provider = data.ProviderGuid;
         int id = (int)data.ID;
-        double nowMs = _clock.Elapsed.TotalMilliseconds;
+        double qpcMs = data.TimeStampRelativeMSec;
+        double wallMs = _wallClock.Elapsed.TotalMilliseconds;
 
-        if ((provider == DxgiProviderGuid && (id == DxgiPresentStartId || id == DxgiPresentMultiplaneOverlayStartId)) ||
-            (provider == D3D9ProviderGuid && id == D3D9PresentStartId))
+        if (provider == DxgiProviderGuid)
         {
-            ProcessFrameCounter counter = _counters.GetOrAdd(pid, _ => new ProcessFrameCounter());
-            counter.RecordApiPresent(nowMs);
+            if (id is DxgiPresentStartId or DxgiPresentMpoStartId)
+            {
+                int ptrSz = data.PointerSize;
+                if (data.EventDataLength < ptrSz + 4) return;
+                IntPtr ptr = data.DataStart;
+                ulong swapChain = ReadPointer(ptr, 0, ptrSz);
+                uint flags = (uint)Marshal.ReadInt32(ptr, ptrSz);
+
+                // Ignore dummy occlusion test presents
+                if ((flags & DxgiPresentTestFlag) != 0)
+                {
+                    _pendingDxgi.TryRemove(data.ThreadID, out _);
+                    return;
+                }
+
+                if (_pendingDxgi.Count > 256) _pendingDxgi.Clear();
+                _pendingDxgi[data.ThreadID] = new PendingApiPresent(pid, swapChain, qpcMs);
+            }
+            else if (id is DxgiPresentStopId or DxgiPresentMpoStopId)
+            {
+                if (!_pendingDxgi.TryRemove(data.ThreadID, out PendingApiPresent pending) || pending.Pid != pid)
+                {
+                    return;
+                }
+
+                if (data.EventDataLength >= 4)
+                {
+                    uint hr = (uint)Marshal.ReadInt32(data.DataStart, 0);
+                    if ((hr & 0x80000000u) != 0 || hr == DxgiStatusOccluded || hr == DxgiStatusPresentRequired)
+                    {
+                        return;
+                    }
+                }
+
+                ProcessFrameCounter counter = _counters.GetOrAdd(pid, _ => new ProcessFrameCounter());
+                counter.RecordApiPresent(pending.StreamKey, qpcMs, wallMs);
+            }
+        }
+        else if (provider == D3D9ProviderGuid)
+        {
+            if (id == D3D9PresentStartId)
+            {
+                int ptrSz = data.PointerSize;
+                ulong swapChain = data.EventDataLength >= ptrSz ? ReadPointer(data.DataStart, 0, ptrSz) : 1UL;
+                if (_pendingD3D9.Count > 128) _pendingD3D9.Clear();
+                _pendingD3D9[data.ThreadID] = new PendingApiPresent(pid, swapChain, qpcMs);
+            }
+            else if (id == D3D9PresentStopId)
+            {
+                if (!_pendingD3D9.TryRemove(data.ThreadID, out PendingApiPresent pending) || pending.Pid != pid)
+                {
+                    return;
+                }
+
+                if (data.EventDataLength >= 4)
+                {
+                    uint hr = (uint)Marshal.ReadInt32(data.DataStart, 0);
+                    if ((hr & 0x80000000u) != 0 || hr == D3D9StatusOccluded)
+                    {
+                        return;
+                    }
+                }
+
+                ProcessFrameCounter counter = _counters.GetOrAdd(pid, _ => new ProcessFrameCounter());
+                counter.RecordApiPresent(pending.StreamKey, qpcMs, wallMs);
+            }
         }
         else if (provider == DxgKrnlProviderGuid && id == DxgKrnlPresentInfoId)
         {
+            // PresentArgs_V1: uint32 hContext (0), ptr hWindow (4), uint32 VidPn (4+p), uint32 FlipInt (8+p), uint32 Flags (12+p), uint32 ReturnStatus (16+p)
+            int ptrSz = data.PointerSize;
+            ulong streamKey = 1UL;
+            if (data.EventDataLength >= 20 + ptrSz)
+            {
+                IntPtr ptr = data.DataStart;
+                uint hContext = (uint)Marshal.ReadInt32(ptr, 0);
+                ulong hWindow = ReadPointer(ptr, 4, ptrSz);
+                uint flags = (uint)Marshal.ReadInt32(ptr, 12 + ptrSz);
+                uint status = (uint)Marshal.ReadInt32(ptr, 16 + ptrSz);
+
+                if (status != 0 || (flags & DxgkIgnorePresentMask) != 0 || (flags & DxgkValidPresentMask) == 0)
+                {
+                    return;
+                }
+
+                streamKey = hWindow != 0 ? hWindow : (hContext != 0 ? hContext : 1UL);
+            }
+
             ProcessFrameCounter counter = _counters.GetOrAdd(pid, _ => new ProcessFrameCounter());
-            counter.RecordKernelPresentFallback(nowMs);
+            counter.RecordKernelPresentFallback(streamKey, qpcMs, wallMs);
         }
     }
 
+    private static ulong ReadPointer(IntPtr basePtr, int offset, int pointerSize) =>
+        pointerSize == 8
+            ? (ulong)Marshal.ReadInt64(basePtr, offset)
+            : (uint)Marshal.ReadInt32(basePtr, offset);
+
     /// <summary>
-    /// Returns live FPS for the foreground application (or most active presenting app if idle).
+    /// Computes accurate FPS, 1% Low FPS, and FrameTime (ms) strictly for the specified target process ID.
     /// </summary>
-    public int? GetCurrentFps()
+    public FpsSample GetFpsForPid(int targetPid)
     {
         if (!_isRunning)
         {
-            return null;
+            return default;
         }
 
-        double nowMs = _clock.Elapsed.TotalMilliseconds;
+        double nowWallMs = _wallClock.Elapsed.TotalMilliseconds;
+        PruneStaleCountersIfDue(nowWallMs);
 
-        // 1. Prefer active foreground window process
-        IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
-        if (fgHwnd != IntPtr.Zero)
+        if (targetPid <= 4 || targetPid == _ownPid || !_counters.TryGetValue(targetPid, out ProcessFrameCounter? counter))
         {
-            _ = NativeMethods.GetWindowThreadProcessId(fgHwnd, out uint fgPidUnsigned);
-            int fgPid = (int)fgPidUnsigned;
-
-            if (fgPid > 4 && fgPid != _ownPid && _counters.TryGetValue(fgPid, out ProcessFrameCounter? fgCounter))
-            {
-                int? fgFps = fgCounter.ComputeFps(nowMs);
-                if (fgFps is > 0)
-                {
-                    return fgFps;
-                }
-            }
+            return default;
         }
 
-        // 2. Fallback: find actively rendering process (e.g. borderless game when alt-tabbed) and prune stale entries
-        int? bestFps = null;
+        return counter.ComputeSample(nowWallMs);
+    }
+
+    private void PruneStaleCountersIfDue(double nowWallMs)
+    {
+        long nowTick = Environment.TickCount64;
+        if (nowTick - Interlocked.Read(ref _lastCleanupTick) < 5000)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastCleanupTick, nowTick);
         foreach (KeyValuePair<int, ProcessFrameCounter> kvp in _counters)
         {
-            if (kvp.Value.IsStale(nowMs))
+            if (kvp.Value.IsStale(nowWallMs))
             {
                 _counters.TryRemove(kvp.Key, out _);
-                continue;
-            }
-
-            int? fps = kvp.Value.ComputeFps(nowMs);
-            if (fps is > 0 && (bestFps is null || fps > bestFps))
-            {
-                bestFps = fps;
             }
         }
-
-        return bestFps;
     }
 
     public void Dispose()
@@ -190,94 +299,236 @@ public sealed class EtwFpsMonitorService : IDisposable
         {
             _session?.Source?.StopProcessing();
         }
-        catch
-        {
-            // Ignore shutdown race
-        }
+        catch { }
 
         try
         {
             _session?.Dispose();
         }
-        catch
-        {
-            // Ignore dispose errors
-        }
+        catch { }
 
         _etwThread?.Join(TimeSpan.FromMilliseconds(500));
     }
 
-    private sealed class ProcessFrameCounter
-    {
-        private readonly object _lock = new();
-        private readonly Queue<double> _timestampsMs = new(256);
-        private double _lastApiPresentMs = double.NegativeInfinity;
-        private double _lastAnyPresentMs = double.NegativeInfinity;
+    private readonly record struct PendingApiPresent(int Pid, ulong StreamKey, double StartQpcMs);
 
-        public void RecordApiPresent(double nowMs)
+    /// <summary>
+    /// Per-process frame tracker supporting per-SwapChain isolation so multi-window / overlay
+    /// swapchains inside a game process never sum together. Exposed internally for deterministic unit tests.
+    /// </summary>
+    internal sealed class ProcessFrameCounter
+    {
+        private const int MaxStreams = 4;
+        private readonly object _lock = new();
+        private readonly List<SwapChainStream> _apiStreams = new(MaxStreams);
+        private readonly List<SwapChainStream> _kernelStreams = new(MaxStreams);
+        private double _lastApiWallMs = double.NegativeInfinity;
+        private double _lastAnyWallMs = double.NegativeInfinity;
+
+        public void RecordApiPresent(ulong streamKey, double qpcMs, double wallMs)
         {
             lock (_lock)
             {
-                _lastApiPresentMs = nowMs;
-                _lastAnyPresentMs = nowMs;
-                _timestampsMs.Enqueue(nowMs);
-                TrimOld(nowMs);
+                _lastApiWallMs = wallMs;
+                _lastAnyWallMs = wallMs;
+                GetOrCreateStream(_apiStreams, streamKey, wallMs).Record(qpcMs, wallMs);
             }
         }
 
-        public void RecordKernelPresentFallback(double nowMs)
+        public void RecordKernelPresentFallback(ulong streamKey, double qpcMs, double wallMs)
         {
             lock (_lock)
             {
-                // Avoid double-counting apps already tracked via DXGI or D3D9
-                if (nowMs - _lastApiPresentMs < StaleProcessMs)
+                // Suppress kernel DxgKrnl events when user-mode DXGI/D3D9 API events are active for this PID
+                if (wallMs - _lastApiWallMs < StaleWallMs)
                 {
                     return;
                 }
 
-                _lastAnyPresentMs = nowMs;
-                _timestampsMs.Enqueue(nowMs);
-                TrimOld(nowMs);
+                _lastAnyWallMs = wallMs;
+                GetOrCreateStream(_kernelStreams, streamKey, wallMs).Record(qpcMs, wallMs);
             }
         }
 
-        public int? ComputeFps(double nowMs)
+        public FpsSample ComputeSample(double nowWallMs)
         {
             lock (_lock)
             {
-                TrimOld(nowMs);
-                int count = _timestampsMs.Count;
-                if (count < 2)
+                if (nowWallMs - _lastAnyWallMs > StaleWallMs)
                 {
-                    return count == 1 && (nowMs - _lastAnyPresentMs < RollingWindowMs) ? 1 : null;
+                    return default;
                 }
 
-                double oldest = _timestampsMs.Peek();
-                double spanMs = Math.Max(nowMs - oldest, 250.0);
-                // If full 1s window elapsed, count directly reflects frames/sec;
-                // during ramp-up (<1s), scale proportionally by actual span.
-                double fps = spanMs >= RollingWindowMs * 0.95
-                    ? count
-                    : (count - 1) * (1000.0 / spanMs);
+                List<SwapChainStream> activeList = (nowWallMs - _lastApiWallMs <= StaleWallMs) ? _apiStreams : _kernelStreams;
+                SwapChainStream? primary = null;
+                int bestCount = 0;
 
-                return Math.Clamp((int)Math.Round(fps), 1, 9999);
+                for (int i = 0; i < activeList.Count; i++)
+                {
+                    SwapChainStream s = activeList[i];
+                    if (s.IsStale(nowWallMs)) continue;
+                    int cnt = s.RecentFrameCount;
+                    if (cnt > bestCount)
+                    {
+                        bestCount = cnt;
+                        primary = s;
+                    }
+                }
+
+                return primary is not null ? primary.ComputeSample(nowWallMs) : default;
             }
         }
 
-        public bool IsStale(double nowMs)
+        public bool IsStale(double nowWallMs)
         {
             lock (_lock)
             {
-                return nowMs - _lastAnyPresentMs > StaleProcessMs;
+                return nowWallMs - _lastAnyWallMs > StaleWallMs;
             }
         }
 
-        private void TrimOld(double nowMs)
+        private static SwapChainStream GetOrCreateStream(List<SwapChainStream> list, ulong key, double wallMs)
         {
-            double cutoff = nowMs - RollingWindowMs;
-            while (_timestampsMs.Count > 0 && _timestampsMs.Peek() < cutoff)
+            for (int i = 0; i < list.Count; i++)
             {
-                _timestampsMs.Dequeue();
+                if (list[i].Key == key) return list[i];
+            }
+
+            if (list.Count >= MaxStreams)
+            {
+                int oldestIdx = 0;
+                double oldestWall = list[0].LastWallMs;
+                for (int i = 1; i < list.Count; i++)
+                {
+                    if (list[i].LastWallMs < oldestWall)
+                    {
+                        oldestWall = list[i].LastWallMs;
+                        oldestIdx = i;
+                    }
+                }
+                list.RemoveAt(oldestIdx);
+            }
+
+            var created = new SwapChainStream(key);
+            list.Add(created);
+            return created;
+        }
+    }
+
+    internal sealed class SwapChainStream
+    {
+        private const int MaxIntervals = 512;
+        private readonly Queue<double> _timestampsQpcMs = new(256);
+        private readonly double[] _intervalsMs = new double[MaxIntervals];
+        private int _intervalWriteIdx;
+        private int _intervalCount;
+        private double _lastQpcMs = double.NegativeInfinity;
+        private double _lastWallMs = double.NegativeInfinity;
+
+        public ulong Key { get; }
+        public double LastWallMs => _lastWallMs;
+        public int RecentFrameCount => _timestampsQpcMs.Count;
+
+        public SwapChainStream(ulong key)
+        {
+            Key = key;
+        }
+
+        public void Record(double qpcMs, double wallMs)
+        {
+            if (_lastQpcMs > double.NegativeInfinity)
+            {
+                double dt = qpcMs - _lastQpcMs;
+                if (dt < 0)
+                {
+                    // Clock reset
+                    _timestampsQpcMs.Clear();
+                    _intervalCount = 0;
+                    _intervalWriteIdx = 0;
+                }
+                else if (dt < 0.20)
+                {
+                    // Ignore <0.20ms (>5000 FPS) sub-frame driver duplicate submits on same stream
+                    return;
+                }
+                else if (dt <= 1000.0)
+                {
+                    _intervalsMs[_intervalWriteIdx] = dt;
+                    _intervalWriteIdx = (_intervalWriteIdx + 1) & (MaxIntervals - 1);
+                    if (_intervalCount < MaxIntervals) _intervalCount++;
+                }
+                else
+                {
+                    // Long stall (>1s loading screen): clear pre-stall timestamps so post-stall rate recovers cleanly
+                    _timestampsQpcMs.Clear();
+                }
+            }
+
+            _lastQpcMs = qpcMs;
+            _lastWallMs = wallMs;
+            _timestampsQpcMs.Enqueue(qpcMs);
+            TrimOld(qpcMs);
+        }
+
+        public bool IsStale(double nowWallMs) => nowWallMs - _lastWallMs > StaleWallMs;
+
+        public FpsSample ComputeSample(double nowWallMs)
+        {
+            double wallAgeMs = nowWallMs - _lastWallMs;
+            if (wallAgeMs > StaleWallMs)
+            {
+                return default;
+            }
+
+            TrimOld(_lastQpcMs);
+            int count = _timestampsQpcMs.Count;
+            if (count < 3)
+            {
+                return default;
+            }
+
+            double oldest = _timestampsQpcMs.Peek();
+            double spanMs = _lastQpcMs - oldest;
+            if (spanMs < 60.0)
+            {
+                return default;
+            }
+
+            // Extend span smoothly only if kernel delivery stalled past 1.25s (real game freeze)
+            double effectiveSpanMs = wallAgeMs > 1250.0 ? spanMs + (wallAgeMs - 1050.0) : spanMs;
+            double exactFps = (count - 1) * 1000.0 / effectiveSpanMs;
+            int fps = Math.Clamp((int)Math.Round(exactFps), 1, 9999);
+            double frameTimeMs = effectiveSpanMs / (count - 1);
+
+            int? onePctLow = null;
+            if (_intervalCount >= 20)
+            {
+                double[] sorted = new double[_intervalCount];
+                Array.Copy(_intervalsMs, sorted, _intervalCount);
+                Array.Sort(sorted);
+
+                int worstCount = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.01));
+                double worstSum = 0;
+                for (int i = _intervalCount - worstCount; i < _intervalCount; i++)
+                {
+                    worstSum += sorted[i];
+                }
+                double avgWorstDt = worstSum / worstCount;
+                if (avgWorstDt > 0.1)
+                {
+                    onePctLow = Math.Clamp((int)Math.Round(1000.0 / avgWorstDt), 1, fps);
+                }
+            }
+
+            return new FpsSample(fps, onePctLow, frameTimeMs);
+        }
+
+        private void TrimOld(double newestQpcMs)
+        {
+            double cutoff = newestQpcMs - RollingWindowMs;
+            while (_timestampsQpcMs.Count > 0 && (_timestampsQpcMs.Peek() < cutoff || _timestampsQpcMs.Count > 2048))
+            {
+                _timestampsQpcMs.Dequeue();
             }
         }
     }

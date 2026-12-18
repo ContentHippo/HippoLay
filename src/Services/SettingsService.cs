@@ -511,6 +511,13 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.12.1", "2026-12-18",
+        [
+            "PresentMon-Grade FPS Accuracy Fix: switched ETW frame timing from C# buffer-arrival clock to hardware kernel QPC timestamps (eliminates 4x burst spikes and 1 FPS dropouts).",
+            "DXGI/D3D9/Vulkan Filtering: pairs PresentStart->PresentStop to reject DXGI_PRESENT_TEST, WAS_STILL_DRAWING, and OCCLUDED dummy calls; filters DxgKrnl Present_V1 with 0x08000000 Present keyword and display-present bitmasks.",
+            "Per-SwapChain Isolation & Strict Game PID: isolates secondary launcher/UI swapchains so they never sum onto main 3D FPS, and locks FPS strictly onto the verified game PID (never dwm.exe, explorer.exe, or browsers).",
+            "True Frame-Time 1% Low: computes 1% Low FPS from worst 1% individual frame intervals (ms) and auto-resets stats on new game launch."
+        ]),
         new PatchNoteEntry("v2.12.0", "2026-12-18",
         [
             "Strict Game-Only Overlay & Crosshair: blocks desktop shell classes (Progman/WorkerW/Tray), browsers (Chrome/Edge/Firefox/Opera/Brave/Arc/Zen), Wallpaper Engine, terminals, and editors; follows the active game monitor.",

@@ -37,6 +37,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private long _lastThermalAlertMs = -60000;
     private string _activeProfileGame = string.Empty;
     private Screen? _activeGameScreen;
+    private int _trackedGamePid;
+    private string? _trackedGameExe;
     private readonly Queue<int> _fpsLowQueue = new(180);
 
     public TrayApplicationContext()
@@ -174,15 +176,48 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void UpdateMetricsAndRender(bool forceRedraw)
     {
         HardwareSnapshot hw = _latestHardware.Value;
-        int? fps = _fpsMonitor.GetCurrentFps();
+        bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe, out Screen? activeScreen, out int activeGamePid);
+        _activeGameScreen = activeScreen;
+
+        int fpsTargetPid = 0;
+        if (shouldShowOverlay && activeGamePid > 4)
+        {
+            if (_trackedGamePid != activeGamePid)
+            {
+                _trackedGamePid = activeGamePid;
+                _trackedGameExe = activeExe;
+                _fpsLowQueue.Clear();
+                _dashboardForm.ResetFpsStatsForNewGame();
+            }
+            fpsTargetPid = activeGamePid;
+        }
+        else if (_trackedGamePid > 4 && _fpsMonitor.IsPidPresenting(_trackedGamePid))
+        {
+            // Keep tracking verified game on 2nd-screen Dashboard while game continues rendering
+            fpsTargetPid = _trackedGamePid;
+            if (string.IsNullOrWhiteSpace(activeExe))
+            {
+                activeExe = _trackedGameExe;
+            }
+        }
+        else
+        {
+            _trackedGamePid = 0;
+            _trackedGameExe = null;
+        }
+
+        FpsSample fpsSample = fpsTargetPid > 4 ? _fpsMonitor.GetFpsForPid(fpsTargetPid) : default;
+        int? fps = fpsSample.Fps;
         if (fps is > 0 and int liveFps)
         {
             if (_fpsLowQueue.Count >= 180) _fpsLowQueue.Dequeue();
             _fpsLowQueue.Enqueue(liveFps);
         }
 
-        bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe, out Screen? activeScreen);
-        _activeGameScreen = activeScreen;
+        int? onePctLow = fpsSample.OnePctLowFps ?? (fps.HasValue ? ComputeOnePctLow() : null);
+        float? frameTimeMs = fpsSample.FrameTimeMs.HasValue
+            ? (float)fpsSample.FrameTimeMs.Value
+            : (fps is > 0 ? 1000f / fps.Value : null);
 
         _latestMetrics = new SystemMetrics(
             Fps: fps,
@@ -195,13 +230,15 @@ public sealed class TrayApplicationContext : ApplicationContext
             RamUsagePct: hw.RamUsagePct,
             IsEtwActive: _fpsMonitor.IsActive,
             ActiveProcessName: activeExe,
-            IsGameDetected: shouldShowOverlay && _settings.Visible,
+            IsGameDetected: (shouldShowOverlay && _settings.Visible) || fpsTargetPid > 4,
             PingMs: hw.PingMs,
             NetDownMbps: hw.NetDownMbps,
             NetUpMbps: hw.NetUpMbps,
             IsIntegratedGpu: hw.IsIntegratedGpu,
             GpuName: hw.GpuName,
-            CpuName: hw.CpuName
+            CpuName: hw.CpuName,
+            OnePctLowFps: onePctLow,
+            FrameTimeMs: frameTimeMs
         );
 
         bool gameActiveNow = shouldShowOverlay && _settings.Visible;
@@ -297,8 +334,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        int? onePctLow = ComputeOnePctLow();
-        string text = FormatMetrics(_latestMetrics, _settings, onePctLow);
+        int? hudLow = _latestMetrics.OnePctLowFps ?? ComputeOnePctLow();
+        string text = FormatMetrics(_latestMetrics, _settings, hudLow);
         _overlayForm.RenderOverlay(text, _settings, forceRedraw, _activeGameScreen);
     }
 
@@ -329,8 +366,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             string fpsVal = m.Fps.HasValue ? m.Fps.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string lowSuffix = s.ShowOnePctLowInOverlay && onePctLow.HasValue ? $" (1% {onePctLow.Value})" : string.Empty;
+            string ftVal = m.FrameTimeMs.HasValue
+                ? m.FrameTimeMs.Value.ToString("0.0", CultureInfo.InvariantCulture)
+                : (m.Fps is > 0 ? (1000.0 / m.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture) : "0.0");
             string ftSuffix = s.ShowFrameTimeInOverlay && m.Fps is > 0
-                ? $" ({(1000.0 / m.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture)}ms)"
+                ? $" ({ftVal}ms)"
                 : string.Empty;
             parts.Add(single ? $"FPS {fpsVal}{lowSuffix}{ftSuffix}" : $"FPS  {fpsVal}{lowSuffix}{ftSuffix}");
         }

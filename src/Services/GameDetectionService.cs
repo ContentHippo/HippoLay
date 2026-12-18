@@ -32,13 +32,13 @@ public sealed class GameDetectionService
         "systemsettings.exe", "taskmgr.exe", "code.exe", "devenv.exe", "windowsterminal.exe",
         "wt.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "notepad.exe",
         "notepad++.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe",
-        "teams.exe", "ms-teams.exe", "slack.exe", "zoom.exe", "hippolay.exe"
+        "teams.exe", "ms-teams.exe", "slack.exe", "zoom.exe", "hippolay.exe", "dwm.exe", "csrss.exe"
     };
 
     private static readonly HashSet<string> ShellWindowClasses = new(StringComparer.OrdinalIgnoreCase)
     {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-        "Windows.UI.Core.CoreWindow", "NotifyIconOverflowWindow", "TaskListThumbnailWnd"
+        "NotifyIconOverflowWindow", "TaskListThumbnailWnd"
     };
 
     public GameDetectionService(EtwFpsMonitorService fpsMonitor)
@@ -47,24 +47,46 @@ public sealed class GameDetectionService
     }
 
     public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName) =>
-        ShouldDisplayOverlay(settings, out activeExeName, out _);
+        ShouldDisplayOverlay(settings, out activeExeName, out _, out _);
 
-    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName, out Screen? activeScreen)
+    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName, out Screen? activeScreen) =>
+        ShouldDisplayOverlay(settings, out activeExeName, out activeScreen, out _);
+
+    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName, out Screen? activeScreen, out int activePid)
     {
         activeExeName = null;
         activeScreen = null;
+        activePid = 0;
 
         if (!settings.Visible)
         {
             return false;
         }
 
+        IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
         if (settings.ActivationMode == OverlayActivationMode.AlwaysShow)
         {
+            if (fgHwnd != IntPtr.Zero)
+            {
+                _ = NativeMethods.GetWindowThreadProcessId(fgHwnd, out uint rawPid);
+                int fgPid = (int)rawPid;
+                if (fgPid > 4 && fgPid != _ownPid)
+                {
+                    (_, string? fgExe) = ResolveProcessInfo(fgHwnd, fgPid);
+                    if (!string.IsNullOrEmpty(fgExe) &&
+                        !fgExe.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase) &&
+                        !fgExe.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
+                        !fgExe.Equals("csrss.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        activePid = fgPid;
+                        activeExeName = fgExe;
+                        activeScreen = Screen.FromHandle(fgHwnd);
+                    }
+                }
+            }
             return true;
         }
 
-        IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
         if (fgHwnd == IntPtr.Zero || !NativeMethods.IsWindowVisible(fgHwnd) || NativeMethods.IsIconic(fgHwnd))
         {
             return false;
@@ -106,6 +128,7 @@ public sealed class GameDetectionService
                 return false;
             }
             activeScreen = Screen.FromHandle(fgHwnd);
+            activePid = pid;
             return true;
         }
 
@@ -118,6 +141,7 @@ public sealed class GameDetectionService
                     exePath.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 {
                     activeScreen = Screen.FromHandle(fgHwnd);
+                    activePid = pid;
                     return true;
                 }
             }
@@ -133,6 +157,7 @@ public sealed class GameDetectionService
             if (!isSystemDir && _fpsMonitor.IsPidPresenting(pid) && IsFullscreenOrBorderless(fgHwnd))
             {
                 activeScreen = Screen.FromHandle(fgHwnd);
+                activePid = pid;
                 return true;
             }
         }
