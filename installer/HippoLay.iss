@@ -2,7 +2,7 @@
 ; Produces: dist\Hippolay-Setup-<version>.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.12.1"
+#define MyAppVersion "2.12.2"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define PublishDir "..\publish\win-x64"
@@ -54,17 +54,17 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 ; Install signed PawnIO driver silently if not present (enables CPU/Mobo temps on Windows 11 when WinRing0 is blocked)
 Filename: "{tmp}\PawnIO_setup.exe"; Parameters: "-install -silent"; Flags: runhidden waituntilterminated skipifdoesntexist; Check: not PawnIOInstalled
 ; Grant Performance Log Users + one-time elevated launch task so CPU temps & ETW FPS work with zero UAC prompts
-Filename: "net.exe"; Parameters: "localgroup ""Performance Log Users"" ""{username}"" /add"; Flags: runhidden
-Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""HippoLayElevated"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONCE /ST 00:00 /RL HIGHEST /IT"; Flags: runhidden
+Filename: "{sys}\net.exe"; Parameters: "localgroup ""Performance Log Users"" ""{username}"" /add"; Flags: runhidden
+Filename: "{sys}\schtasks.exe"; Parameters: "/Create /F /TN ""HippoLayElevated"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONCE /ST 00:00 /RL HIGHEST /IT"; Flags: runhidden
 ; Optional elevated startup scheduled task so UAC does not block auto-start
-Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""HippoLay"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONLOGON /RL HIGHEST"; Flags: runhidden; Tasks: autostart
+Filename: "{sys}\schtasks.exe"; Parameters: "/Create /F /TN ""HippoLay"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONLOGON /RL HIGHEST"; Flags: runhidden; Tasks: autostart
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 ; Terminate running overlay and remove logon scheduled task cleanly
-Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillOverlay"
-Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLay"""; Flags: runhidden; RunOnceId: "DeleteStartupTask"
-Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLayElevated"""; Flags: runhidden; RunOnceId: "DeleteElevatedTask"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillOverlay"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLay"""; Flags: runhidden; RunOnceId: "DeleteStartupTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLayElevated"""; Flags: runhidden; RunOnceId: "DeleteElevatedTask"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\HippoLay"
@@ -117,15 +117,46 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode, I: Integer;
-  TargetExe: String;
+  AppDir, TargetExe, OldSlot: String;
+  FindRec: TFindRec;
 begin
-  Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  TargetExe := ExpandConstant('{app}\{#MyAppExeName}');
-  for I := 1 to 15 do
+  AppDir := ExpandConstant('{app}');
+  TargetExe := AppDir + '\{#MyAppExeName}';
+
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  if FindFirst(TargetExe + '.old*', FindRec) then
+  begin
+    try
+      repeat
+        DeleteFile(AppDir + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  for I := 1 to 10 do
   begin
     if not FileExists(TargetExe) then Break;
     if DeleteFile(TargetExe) then Break;
-    Sleep(300);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(250);
   end;
+
+  if FileExists(TargetExe) then
+  begin
+    for I := 1 to 50 do
+    begin
+      OldSlot := TargetExe + '.old.' + IntToStr(I);
+      DeleteFile(OldSlot);
+      if not FileExists(OldSlot) then
+      begin
+        if RenameFile(TargetExe, OldSlot) then Break;
+      end;
+    end;
+  end;
+
   Result := '';
 end;

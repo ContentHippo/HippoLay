@@ -225,6 +225,7 @@ public sealed class EtwFpsMonitorService : IDisposable
                 IntPtr ptr = data.DataStart;
                 uint hContext = (uint)Marshal.ReadInt32(ptr, 0);
                 ulong hWindow = ReadPointer(ptr, 4, ptrSz);
+                uint vidPn = (uint)Marshal.ReadInt32(ptr, 4 + ptrSz);
                 uint flags = (uint)Marshal.ReadInt32(ptr, 12 + ptrSz);
                 uint status = (uint)Marshal.ReadInt32(ptr, 16 + ptrSz);
 
@@ -233,7 +234,7 @@ public sealed class EtwFpsMonitorService : IDisposable
                     return;
                 }
 
-                streamKey = hWindow != 0 ? hWindow : (hContext != 0 ? hContext : 1UL);
+                streamKey = hContext != 0 ? (((ulong)vidPn << 32) | hContext) : (hWindow != 0 ? hWindow : 1UL);
             }
 
             ProcessFrameCounter counter = _counters.GetOrAdd(pid, _ => new ProcessFrameCounter());
@@ -489,7 +490,7 @@ public sealed class EtwFpsMonitorService : IDisposable
 
             double oldest = _timestampsQpcMs.Peek();
             double spanMs = _lastQpcMs - oldest;
-            if (spanMs < 60.0)
+            if (spanMs < 200.0)
             {
                 return default;
             }

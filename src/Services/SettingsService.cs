@@ -367,6 +367,7 @@ public static class UpdateService
                         "  goto waitloop\r\n" +
                         ")\r\n" +
                         ":runsetup\r\n" +
+                        $"\"{Environment.SystemDirectory}\\taskkill.exe\" /F /IM Hippolay.exe >NUL 2>&1\r\n" +
                         $"echo [%date% %time%] Running Setup >> \"{logFile}\"\r\n" +
                         $"powershell -NoProfile -WindowStyle Hidden -Command \"try {{ $p = Start-Process -FilePath '{setupExe.Replace("'", "''")}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -Wait -PassThru; Add-Content '{logFile.Replace("'", "''")}' ('Setup Exit=' + $p.ExitCode) }} catch {{ Add-Content '{logFile.Replace("'", "''")}' ('Setup Err=' + $_) }}\"\r\n" +
                         "timeout /t 1 /nobreak >NUL\r\n" +
@@ -386,6 +387,11 @@ public static class UpdateService
                         UseShellExecute = true
                     });
                     requestAppExit();
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1200).ConfigureAwait(false);
+                        Environment.Exit(0);
+                    });
                     return (true, "Launching installer and restarting...");
                 }
                 File.Copy(downloadPath, newExePath, overwrite: true);
@@ -484,7 +490,16 @@ public static class UpdateService
                 }
             }
 
-            // 3. Remove duplicate per-user install folders when not running from them
+            // 3. Delete any renamed-aside .old executables in current install directory
+            if (Directory.Exists(currentDir))
+            {
+                foreach (string oldFile in Directory.GetFiles(currentDir, "*.old*"))
+                {
+                    try { File.Delete(oldFile); } catch { }
+                }
+            }
+
+            // 4. Remove duplicate per-user install folders when not running from them
             string[] legacyDirs =
             [
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Hippolay"),
@@ -511,6 +526,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.12.2", "2026-12-18",
+        [
+            "Zero-Lock Installer & Updater Fix (Code 32): fixed PrepareToInstall to invoke {sys}\\taskkill.exe via full system path, added NTFS .old rename-aside fallback when replacing locked executables, and added fast 1.2s exit watchdog on update."
+        ]),
         new PatchNoteEntry("v2.12.1", "2026-12-18",
         [
             "PresentMon-Grade FPS Accuracy Fix: switched ETW frame timing from C# buffer-arrival clock to hardware kernel QPC timestamps (eliminates 4x burst spikes and 1 FPS dropouts).",
