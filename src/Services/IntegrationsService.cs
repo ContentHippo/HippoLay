@@ -4,9 +4,9 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 public static class PowerPlanHelper
 {

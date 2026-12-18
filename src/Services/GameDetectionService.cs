@@ -1,8 +1,8 @@
 using System.Drawing;
 using System.Text;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 /// <summary>
 /// Detects whether the current foreground window belongs to a game

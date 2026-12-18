@@ -32,7 +32,7 @@ internal static class LinuxApp
             {
                 try
                 {
-                    string exe = Environment.ProcessPath ?? "SteamMetricsOverlay";
+                    string exe = Environment.ProcessPath ?? "hippolay";
                     var p = Process.Start(new ProcessStartInfo("pkexec", $"\"{exe}\" --no-elevate") { UseShellExecute = false });
                     if (p is not null)
                     {

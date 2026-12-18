@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace SteamMetricsOverlay;
+namespace HippoLay;
 
 internal static class NativeMethods
 {

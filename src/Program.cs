@@ -1,13 +1,13 @@
 #if WINDOWS
 using System.Diagnostics;
 using System.Security.Principal;
-using SteamMetricsOverlay.UI;
+using HippoLay.UI;
 
-namespace SteamMetricsOverlay;
+namespace HippoLay;
 
 internal static class Program
 {
-    private const string SingleInstanceMutexName = "Global\\SteamMetricsOverlay_SingleInstance_Mutex";
+    private const string SingleInstanceMutexName = "Global\\HippoLay_SingleInstance_Mutex";
     private const string ElevatedTaskName = "HippoLayElevated";
 
     [STAThread]

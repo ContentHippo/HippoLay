@@ -1,8 +1,8 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.UI;
+namespace HippoLay.UI;
 
 /// <summary>
 /// Click-through, always-on-top center-screen custom crosshair rendered via UpdateLayeredWindow.

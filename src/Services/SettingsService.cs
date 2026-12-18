@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 public sealed class SettingsService
 {
@@ -25,7 +25,7 @@ public sealed class SettingsService
     public SettingsService()
     {
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        string dir = Path.Combine(appData, "SteamMetricsOverlay");
+        string dir = Path.Combine(appData, "HippoLay");
         _settingsPath = Path.Combine(dir, "settings.json");
     }
 
@@ -333,8 +333,7 @@ public static class UpdateService
                 if (File.Exists(newExePath)) File.Delete(newExePath);
                 using ZipArchive zip = ZipFile.OpenRead(downloadPath);
                 ZipArchiveEntry? exeEntry = zip.Entries.FirstOrDefault(e =>
-                    e.Name.Equals("Hippolay.exe", StringComparison.OrdinalIgnoreCase) ||
-                    e.Name.Equals("SteamMetricsOverlay.exe", StringComparison.OrdinalIgnoreCase));
+                    e.Name.Equals("Hippolay.exe", StringComparison.OrdinalIgnoreCase));
                 if (exeEntry is null)
                 {
                     return (false, "ZIP does not contain Hippolay.exe.");
@@ -444,27 +443,24 @@ public static class UpdateService
             int myPid = Environment.ProcessId;
             string currentDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\', '/');
 
-            // 1. Terminate any older-version running HippoLay / SteamMetricsOverlay instances
-            foreach (string procName in new[] { "Hippolay", "SteamMetricsOverlay" })
+            // 1. Terminate any older-version running HippoLay instances
+            foreach (Process p in Process.GetProcessesByName("Hippolay"))
             {
-                foreach (Process p in Process.GetProcessesByName(procName))
+                try
                 {
-                    try
+                    if (p.Id == myPid) continue;
+                    string? exe = p.MainModule?.FileName;
+                    if (string.IsNullOrEmpty(exe)) continue;
+                    var fvi = FileVersionInfo.GetVersionInfo(exe);
+                    var procVer = new Version(Math.Max(0, fvi.FileMajorPart), Math.Max(0, fvi.FileMinorPart), Math.Max(0, fvi.FileBuildPart), 0);
+                    if (procVer < new Version(curVer.Major, curVer.Minor, curVer.Build, 0))
                     {
-                        if (p.Id == myPid) continue;
-                        string? exe = p.MainModule?.FileName;
-                        if (string.IsNullOrEmpty(exe)) continue;
-                        var fvi = FileVersionInfo.GetVersionInfo(exe);
-                        var procVer = new Version(Math.Max(0, fvi.FileMajorPart), Math.Max(0, fvi.FileMinorPart), Math.Max(0, fvi.FileBuildPart), 0);
-                        if (procVer < new Version(curVer.Major, curVer.Minor, curVer.Build, 0))
-                        {
-                            AppLogger.Info($"Terminating out-of-date instance {procName} v{procVer} (PID {p.Id})");
-                            p.Kill(entireProcessTree: true);
-                        }
+                        AppLogger.Info($"Terminating out-of-date instance Hippolay v{procVer} (PID {p.Id})");
+                        p.Kill(entireProcessTree: true);
                     }
-                    catch { }
-                    finally { p.Dispose(); }
                 }
+                catch { }
+                finally { p.Dispose(); }
             }
 
             // 2. Delete temporary update downloads & scripts in %TEMP%\HippoLayUpdate
@@ -488,13 +484,10 @@ public static class UpdateService
                 }
             }
 
-            // 3. Remove legacy/duplicate install folders when not running from them
+            // 3. Remove duplicate per-user install folders when not running from them
             string[] legacyDirs =
             [
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Hippolay"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SteamMetricsOverlay"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SteamMetricsOverlay"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "SteamMetricsOverlay"),
             ];
             foreach (string dir in legacyDirs)
             {
@@ -518,6 +511,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.6", "2026-12-18",
+        [
+            "Completed full rebrand to HippoLay across namespaces, assemblies, solution, installer, AppData, ETW session, mutex, and startup tasks."
+        ]),
         new PatchNoteEntry("v2.11.5", "2026-12-18",
         [
             "Fixed Inno Setup abort/vanish at 'Preparing to Install': removed conflicting AppMutex/RestartManager locks, removed /T tree-kill from taskkill, and removed protected-folder shortcut deletions.",
@@ -529,7 +526,7 @@ public static class PatchNotesCatalog
         ]),
         new PatchNoteEntry("v2.11.3", "2026-12-18",
         [
-            "Updates now delete all out-of-date instances, legacy SteamMetricsOverlay folders/shortcuts, stale DLLs, and temporary %TEMP%\\HippoLayUpdate installers."
+            "Updates now delete all out-of-date instances, duplicate install folders, stale DLLs, and temporary %TEMP%\\HippoLayUpdate installers."
         ]),
         new PatchNoteEntry("v2.11.2", "2026-12-18",
         [
@@ -617,7 +614,7 @@ public static class PatchNotesCatalog
         ]),
         new PatchNoteEntry("v2.9.2", "2026-12-17",
         [
-            "Added rotating error & issue log (%APPDATA%\\SteamMetricsOverlay\\hippolay.log) + 'View Error Log' button in Updates.",
+            "Added rotating error & issue log (%APPDATA%\\HippoLay\\hippolay.log) + 'View Error Log' button in Updates.",
             "Removed startup Admin prompt dialog so HippoLay launches immediately without nagging."
         ]),
         new PatchNoteEntry("v2.9.1", "2026-12-17",
@@ -696,7 +693,7 @@ public static class AppLogger
 
     public static string LogFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "SteamMetricsOverlay",
+        "HippoLay",
         "hippolay.log");
 
     public static void Info(string message) => Write("INFO", message);

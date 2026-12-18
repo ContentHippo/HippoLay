@@ -1,6 +1,6 @@
 using System.Drawing;
 
-namespace SteamMetricsOverlay.Models;
+namespace HippoLay.Models;
 
 public enum OverlayCorner
 {

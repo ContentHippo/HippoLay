@@ -3,9 +3,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.UI;
+namespace HippoLay.UI;
 
 /// <summary>
 /// HippoLay Studio \u2014 Custom-illustrated hardware &amp; media console for a secondary screen.

@@ -30,12 +30,12 @@ Requires **.NET 8 SDK** and **Inno Setup 6** (optional, for `Hippolay-Setup-*.ex
 
 ```powershell
 # 1. Build standalone single-file executable
-dotnet publish SteamMetricsOverlay.csproj -f net8.0-windows -c Release -r win-x64 `
+dotnet publish HippoLay.csproj -f net8.0-windows -c Release -r win-x64 `
   --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -o publish\win-x64
 
 # 2. Build Windows Installer (outputs dist\Hippolay-Setup-<version>.exe)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\SteamMetricsOverlay.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\HippoLay.iss
 ```
 
 ## Laptop ↔ Desktop Workflow (Git + GitHub Releases)
@@ -57,5 +57,5 @@ dotnet publish SteamMetricsOverlay.csproj -f net8.0-windows -c Release -r win-x6
 
 ## Diagnostics
 
-- Runtime & update errors are logged to `%APPDATA%\SteamMetricsOverlay\hippolay.log` (accessible via **Settings → Updates → View Error Log**).
+- Runtime & update errors are logged to `%APPDATA%\HippoLay\hippolay.log` (accessible via **Settings → Updates → View Error Log**).
 - If Desktop CPU temperatures show `N/A`, disable **Safe Anti-Cheat Mode** in **Game & Perf** and click **Enable Temps** on the CPU card (or run the installer once) to register the UAC-free `HippoLayElevated` task.

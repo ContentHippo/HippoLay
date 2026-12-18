@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds SteamMetricsOverlay standalone win-x64 .exe and (if Inno Setup 6 is installed) Setup.exe.
+    Builds HippoLay standalone win-x64 .exe and (if Inno Setup 6 is installed) Setup.exe.
 #>
 [CmdletBinding()]
 param(
@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $publishDir = Join-Path $root 'publish\win-x64'
-$issPath = Join-Path $root 'installer\SteamMetricsOverlay.iss'
+$issPath = Join-Path $root 'installer\HippoLay.iss'
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     throw 'dotnet SDK not found. Install .NET 8 SDK: winget install Microsoft.DotNet.SDK.8'
@@ -19,8 +19,8 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 
 $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
 
-Write-Host "==> Publishing SteamMetricsOverlay (win-x64, SelfContained=$selfContained)..." -ForegroundColor Cyan
-dotnet publish (Join-Path $root 'SteamMetricsOverlay.csproj') `
+Write-Host "==> Publishing HippoLay (win-x64, SelfContained=$selfContained)..." -ForegroundColor Cyan
+dotnet publish (Join-Path $root 'HippoLay.csproj') `
     -c Release `
     -r win-x64 `
     --self-contained $selfContained `
@@ -33,7 +33,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed (exit code $LASTEXITCODE)."
 }
 
-$exePath = Join-Path $publishDir 'SteamMetricsOverlay.exe'
+$exePath = Join-Path $publishDir 'Hippolay.exe'
 Write-Host "==> Standalone EXE built: $exePath" -ForegroundColor Green
 
 if (-not $SkipInstaller) {

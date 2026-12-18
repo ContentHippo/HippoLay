@@ -2,9 +2,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
-using SteamMetricsOverlay.Models;
+using HippoLay.Models;
 
-namespace SteamMetricsOverlay.UI;
+namespace HippoLay.UI;
 
 /// <summary>
 /// Per-pixel alpha transparent, click-through, always-on-top Win32 layered window.

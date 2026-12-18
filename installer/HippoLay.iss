@@ -1,11 +1,10 @@
-; SteamMetricsOverlay — Inno Setup 6 Script
-; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
+; HippoLay — Inno Setup 6 Script
+; Produces: dist\Hippolay-Setup-<version>.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.5"
+#define MyAppVersion "2.11.6"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
-#define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"
 #define PublishDir "..\publish\win-x64"
 
 [Setup]
@@ -58,30 +57,26 @@ Filename: "{tmp}\PawnIO_setup.exe"; Parameters: "-install -silent"; Flags: runhi
 Filename: "net.exe"; Parameters: "localgroup ""Performance Log Users"" ""{username}"" /add"; Flags: runhidden
 Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""HippoLayElevated"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONCE /ST 00:00 /RL HIGHEST /IT"; Flags: runhidden
 ; Optional elevated startup scheduled task so UAC does not block auto-start
-Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""SteamMetricsOverlay"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONLOGON /RL HIGHEST"; Flags: runhidden; Tasks: autostart
+Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""HippoLay"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONLOGON /RL HIGHEST"; Flags: runhidden; Tasks: autostart
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 ; Terminate running overlay and remove logon scheduled task cleanly
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillOverlay"
-Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""SteamMetricsOverlay"""; Flags: runhidden; RunOnceId: "DeleteStartupTask"
+Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLay"""; Flags: runhidden; RunOnceId: "DeleteStartupTask"
 Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLayElevated"""; Flags: runhidden; RunOnceId: "DeleteElevatedTask"
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{userappdata}\SteamMetricsOverlay"
+Type: filesandordirs; Name: "{userappdata}\HippoLay"
 
 [InstallDelete]
-; Remove out-of-date/legacy binaries, sidecar DLLs, and previous install locations
-Type: files; Name: "{app}\SteamMetricsOverlay.exe"
+; Remove out-of-date binaries, sidecar DLLs, and duplicate per-user install locations
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.pdb"
 Type: files; Name: "{app}\*.deps.json"
 Type: files; Name: "{app}\*.runtimeconfig.json"
-Type: filesandordirs; Name: "{autopf}\SteamMetricsOverlay"
-Type: filesandordirs; Name: "{autopf32}\SteamMetricsOverlay"
 Type: filesandordirs; Name: "{autopf32}\Hippolay"
 Type: filesandordirs; Name: "{localappdata}\Programs\Hippolay"
-Type: filesandordirs; Name: "{localappdata}\Programs\SteamMetricsOverlay"
 
 [Code]
 procedure InitializeWizard();
@@ -125,7 +120,6 @@ var
   TargetExe: String;
 begin
   Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   TargetExe := ExpandConstant('{app}\{#MyAppExeName}');
   for I := 1 to 15 do
   begin

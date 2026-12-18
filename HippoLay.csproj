@@ -8,8 +8,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
 
     <AssemblyName>Hippolay</AssemblyName>
-    <RootNamespace>SteamMetricsOverlay</RootNamespace>
-    <Version>2.11.5</Version>
+    <RootNamespace>HippoLay</RootNamespace>
+    <Version>2.11.6</Version>
     <Authors>HippoLay</Authors>
     <Product>HippoLay</Product>
     <Description>HippoLay — Lightweight gaming overlay &amp; 2nd-screen telemetry dashboard (Windows &amp; Linux).</Description>

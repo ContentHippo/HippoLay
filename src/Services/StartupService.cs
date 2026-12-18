@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 /// <summary>
 /// Manages Windows logon auto-start via Task Scheduler (/RL HIGHEST)
@@ -8,7 +8,7 @@ namespace SteamMetricsOverlay.Services;
 /// </summary>
 public static class StartupService
 {
-    private const string TaskName = "SteamMetricsOverlay";
+    private const string TaskName = "HippoLay";
 
     public static bool IsEnabled()
     {

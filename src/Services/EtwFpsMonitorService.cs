@@ -3,7 +3,7 @@ using System.Diagnostics;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 /// <summary>
 /// PresentMon-style ETW FPS monitor (zero DLL injection, anti-cheat safe).
@@ -12,7 +12,7 @@ namespace SteamMetricsOverlay.Services;
 /// </summary>
 public sealed class EtwFpsMonitorService : IDisposable
 {
-    private const string SessionName = "SteamMetricsOverlay-ETW-FPS";
+    private const string SessionName = "HippoLay-ETW-FPS";
 
     // Official Windows ETW Provider GUIDs (verified via wevtutil)
     private static readonly Guid DxgiProviderGuid = new("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");

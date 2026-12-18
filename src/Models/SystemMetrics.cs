@@ -1,4 +1,4 @@
-namespace SteamMetricsOverlay.Models;
+namespace HippoLay.Models;
 
 public readonly record struct SystemMetrics(
     int? Fps,

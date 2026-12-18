@@ -4,10 +4,10 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
-using SteamMetricsOverlay.Models;
-using SteamMetricsOverlay.Services;
+using HippoLay.Models;
+using HippoLay.Services;
 
-namespace SteamMetricsOverlay.UI;
+namespace HippoLay.UI;
 
 public sealed class TrayApplicationContext : ApplicationContext
 {

@@ -3,7 +3,7 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using LibreHardwareMonitor.Hardware;
 
-namespace SteamMetricsOverlay.Services;
+namespace HippoLay.Services;
 
 public sealed class HardwareMonitorService : IDisposable
 {
