@@ -9,7 +9,7 @@
 
     <AssemblyName>Hippolay</AssemblyName>
     <RootNamespace>SteamMetricsOverlay</RootNamespace>
-    <Version>2.10.5</Version>
+    <Version>2.10.6</Version>
     <Authors>HippoLay</Authors>
     <Product>HippoLay</Product>
     <Description>HippoLay — Lightweight gaming overlay &amp; 2nd-screen telemetry dashboard (Windows &amp; Linux).</Description>

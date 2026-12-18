@@ -2120,6 +2120,51 @@ public sealed class DashboardForm : Form
             }
             catch { }
         });
+        y += rowStep;
+
+        DrawSettingRowHeader(g, x, y, w - 160, "Uninstall HippoLay", "Remove HippoLay, startup tasks, and app files from this PC");
+        DrawActionLink(g, new Rectangle(x + w - 144, y + 2, 144, 28), "Uninstall...", Color.FromArgb(255, 255, 92, 108), true, UninstallHippoLay);
+    }
+
+    private void UninstallHippoLay()
+    {
+        var yesBtn = new TaskDialogButton("Uninstall");
+        var cancelBtn = new TaskDialogButton("Cancel");
+        var page = new TaskDialogPage
+        {
+            Caption = "Uninstall HippoLay",
+            Heading = "Uninstall HippoLay from this PC?",
+            Text = "This will close HippoLay and launch the uninstaller to remove program files and startup tasks.",
+            Icon = TaskDialogIcon.Warning,
+            Buttons = { yesBtn, cancelBtn },
+            DefaultButton = cancelBtn
+        };
+        if (TaskDialog.ShowDialog(this, page) != yesBtn)
+        {
+            return;
+        }
+
+        try
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string? uninsExe = Directory.Exists(baseDir)
+                ? Directory.GetFiles(baseDir, "unins*.exe", SearchOption.TopDirectoryOnly).FirstOrDefault()
+                : null;
+
+            if (!string.IsNullOrEmpty(uninsExe))
+            {
+                Process.Start(new ProcessStartInfo { FileName = uninsExe, UseShellExecute = true });
+                ExitRequested?.Invoke();
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo { FileName = "ms-settings:appsfeatures", UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Services.AppLogger.Error("DashboardForm.UninstallHippoLay", ex);
+            MessageBox.Show(this, $"Could not launch uninstaller: {ex.Message}", "HippoLay Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void ResetSessionStats()

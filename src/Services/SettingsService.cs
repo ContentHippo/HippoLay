@@ -397,6 +397,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.6", "2026-12-18",
+        [
+            "Added an in-app Uninstall HippoLay button under Settings -> Updates & System (launches unins000.exe cleanly or opens Windows Apps)."
+        ]),
         new PatchNoteEntry("v2.10.5", "2026-12-18",
         [
             "Fixed infinite self-update loop where non-elevated updater batch could not launch the elevated Setup installer (now uses UAC-elevated Start-Process -Verb RunAs -Wait)."
