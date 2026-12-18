@@ -518,6 +518,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.4", "2026-12-18",
+        [
+            "Fixed giant RAM readout bug (e.g. 23953010000.0 GB) caused by LHM 0.9.7 changing SensorType.Data from GiB to Bytes; now prioritizes Win32 GlobalMemoryStatusEx and normalizes units."
+        ]),
         new PatchNoteEntry("v2.11.3", "2026-12-18",
         [
             "Updates now delete all out-of-date instances, legacy SteamMetricsOverlay folders/shortcuts, stale DLLs, and temporary %TEMP%\\HippoLayUpdate installers."

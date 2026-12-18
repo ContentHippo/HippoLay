@@ -2,7 +2,7 @@
 ; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.3"
+#define MyAppVersion "2.11.4"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"

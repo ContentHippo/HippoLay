@@ -118,14 +118,11 @@ public sealed class HardwareMonitorService : IDisposable
 
         gpuLoad ??= ReadWindowsGpuEngineUsage();
 
-        // Always fall back to Win32 GlobalMemoryStatusEx if LibreHardwareMonitor RAM sensors are unavailable
-        if (ramUsedGb is null || ramLoadPct is null)
-        {
-            ReadWin32Memory(out float? wUsed, out float? wTotal, out float? wPct);
-            ramUsedGb ??= wUsed;
-            ramTotalGb ??= wTotal;
-            ramLoadPct ??= wPct;
-        }
+        // Prefer Win32 GlobalMemoryStatusEx (always exact GiB across all Windows/LHM versions)
+        ReadWin32Memory(out float? wUsed, out float? wTotal, out float? wPct);
+        ramUsedGb = wUsed ?? ramUsedGb;
+        ramTotalGb = wTotal ?? ramTotalGb;
+        ramLoadPct = wPct ?? ramLoadPct;
 
         ReadNetworkTelemetry(out int? pingMs, out float? downMbps, out float? upMbps);
 
@@ -474,14 +471,19 @@ public sealed class HardwareMonitorService : IDisposable
             s.Value.HasValue &&
             s.Name.Equals("Memory", StringComparison.OrdinalIgnoreCase))?.Value;
 
+        static float ToGiB(float val) =>
+            val > 1_048_576f ? val / (1024f * 1024f * 1024f) :
+            val > 8192f ? val / 1024f :
+            val;
+
         if (used.HasValue)
         {
-            usedGb = used.Value;
+            usedGb = ToGiB(used.Value);
         }
 
         if (used.HasValue && avail.HasValue)
         {
-            totalGb = used.Value + avail.Value;
+            totalGb = ToGiB(used.Value) + ToGiB(avail.Value);
         }
 
         if (load.HasValue)
