@@ -329,7 +329,7 @@ public static class UpdateService
                         "  timeout /t 1 /nobreak >NUL\r\n" +
                         "  goto waitloop\r\n" +
                         ")\r\n" +
-                        $"\"{setupExe}\" /SILENT /CLOSEAPPLICATIONS\r\n" +
+                        $"powershell -NoProfile -WindowStyle Hidden -Command \"Start-Process -FilePath '{setupExe.Replace("'", "''")}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/SUPPRESSMSGBOXES' -Verb RunAs -Wait\"\r\n" +
                         $"start \"\" \"{currentExe}\"\r\n" +
                         "del \"%~f0\"\r\n";
                     File.WriteAllText(setupCmdPath, setupScript);
@@ -397,6 +397,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.5", "2026-12-18",
+        [
+            "Fixed infinite self-update loop where non-elevated updater batch could not launch the elevated Setup installer (now uses UAC-elevated Start-Process -Verb RunAs -Wait)."
+        ]),
         new PatchNoteEntry("v2.10.4", "2026-12-18",
         [
             "Broadened motherboard SuperIO/CPU temperature fallbacks (Tctl, Tdie, Core, Socket, VRM) and added one-time CPU sensor diagnostics to hippolay.log.",
