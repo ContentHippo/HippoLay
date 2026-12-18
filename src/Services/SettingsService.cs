@@ -1,0 +1,531 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using SteamMetricsOverlay.Models;
+
+namespace SteamMetricsOverlay.Services;
+
+public sealed class SettingsService
+{
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly string _settingsPath;
+
+    public string SettingsFilePath => _settingsPath;
+
+    public SettingsService()
+    {
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string dir = Path.Combine(appData, "SteamMetricsOverlay");
+        _settingsPath = Path.Combine(dir, "settings.json");
+    }
+
+    public OverlaySettings Load()
+    {
+        try
+        {
+            if (File.Exists(_settingsPath))
+            {
+                string json = File.ReadAllText(_settingsPath);
+                OverlaySettings? loaded = JsonSerializer.Deserialize<OverlaySettings>(json, SerializerOptions);
+                if (loaded is not null)
+                {
+                    // Migrate empty or legacy Google Drive IDs to ContentHippo/HippoLay GitHub Releases
+                    if (string.IsNullOrWhiteSpace(loaded.UpdateManifestUrl) ||
+                        loaded.UpdateManifestUrl.Contains("1c4132zD8fScANvW3Kbc4FEcAjvTuiCVE", StringComparison.OrdinalIgnoreCase) ||
+                        loaded.UpdateManifestUrl.Contains("14G2TqphoJD5Hx3OCn5usIQeJJA9JYyG6", StringComparison.OrdinalIgnoreCase) ||
+                        loaded.UpdateManifestUrl.Contains("1S0odZkTP6h9qc1ffeWZp7PLRwe4ASQhZ", StringComparison.OrdinalIgnoreCase) ||
+                        loaded.UpdateManifestUrl.Contains("drive.google.com", StringComparison.OrdinalIgnoreCase))
+                    {
+                        loaded.UpdateManifestUrl = "ContentHippo/HippoLay";
+                    }
+                    return loaded;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to default settings if config is corrupted or unreadable
+        }
+
+        return new OverlaySettings();
+    }
+
+    public void Save(OverlaySettings settings)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(_settingsPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            string json = JsonSerializer.Serialize(settings, SerializerOptions);
+            File.WriteAllText(_settingsPath, json);
+        }
+        catch
+        {
+            // Ignore transient I/O failures on settings save
+        }
+    }
+}
+
+public sealed record UpdateCheckResult(bool UpdateAvailable, Version? LatestVersion, string? DownloadUrl, string StatusMessage);
+
+public static class UpdateService
+{
+    private static readonly HttpClient Http = new()
+    {
+        Timeout = TimeSpan.FromMinutes(5)
+    };
+
+    public static Version CurrentVersion =>
+        Assembly.GetExecutingAssembly().GetName().Version ?? new Version(2, 2, 0, 0);
+
+    public static string NormalizeDownloadUrl(string input)
+    {
+        string trimmed = input.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return string.Empty;
+        }
+
+        // Support GitHub shorthand: "owner/repo" or "https://github.com/owner/repo"
+        if (TryExtractGitHubRepo(trimmed, out string ownerRepo))
+        {
+            return $"https://api.github.com/repos/{ownerRepo}/releases/latest";
+        }
+
+        return trimmed;
+    }
+
+    public static bool TryExtractGitHubRepo(string input, out string ownerRepo)
+    {
+        ownerRepo = string.Empty;
+        string trimmed = input.Trim().TrimEnd('/');
+        if (string.IsNullOrEmpty(trimmed)) return false;
+
+        if (Regex.IsMatch(trimmed, @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+        {
+            ownerRepo = trimmed;
+            return true;
+        }
+
+        Match m = Regex.Match(trimmed, @"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/releases.*)?$", RegexOptions.IgnoreCase);
+        if (m.Success)
+        {
+            ownerRepo = m.Groups[1].Value;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static async Task<UpdateCheckResult> CheckForUpdateAsync(string manifestInput, CancellationToken ct = default)
+    {
+        string url = NormalizeDownloadUrl(manifestInput);
+        if (string.IsNullOrEmpty(url))
+        {
+            return new UpdateCheckResult(false, null, null, "Set GitHub repo (owner/repo) or release URL first.");
+        }
+
+        string curStr = $"{CurrentVersion.Major}.{CurrentVersion.Minor}.{CurrentVersion.Build}";
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.10");
+            if (url.Contains("api.github.com", StringComparison.OrdinalIgnoreCase))
+            {
+                req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            }
+
+            using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Check failed (HTTP {(int)resp.StatusCode}).");
+            }
+
+            // Read full JSON if GitHub Releases API or small manifest (up to 256 KB); probe first 8 KB for binary EXE/ZIP
+            await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            byte[] buf = new byte[262144];
+            int read = 0;
+            while (read < buf.Length)
+            {
+                int n = await stream.ReadAsync(buf.AsMemory(read, buf.Length - read), ct).ConfigureAwait(false);
+                if (n <= 0) break;
+                read += n;
+                if (read >= 2 && ((buf[0] == (byte)'P' && buf[1] == (byte)'K') || (buf[0] == (byte)'M' && buf[1] == (byte)'Z')))
+                {
+                    return new UpdateCheckResult(true, new Version(99, 0, 0, 0), url, $"Installed: v{curStr}  |  Package ready to install.");
+                }
+            }
+            if (read <= 0)
+            {
+                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Empty response.");
+            }
+
+            string body = Encoding.UTF8.GetString(buf, 0, read);
+            string trimmedBody = body.TrimStart();
+
+            if (trimmedBody.StartsWith("<", StringComparison.Ordinal))
+            {
+                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Unexpected HTML response.");
+            }
+
+            using JsonDocument doc = JsonDocument.Parse(body);
+            JsonElement root = doc.RootElement;
+
+            string? verStr = root.TryGetProperty("tag_name", out JsonElement tagEl)
+                ? tagEl.GetString()?.TrimStart('v', 'V')
+                : (root.TryGetProperty("version", out JsonElement vEl) ? vEl.GetString() : null);
+
+            string? dlUrl = null;
+            if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement asset in assetsEl.EnumerateArray())
+                {
+                    string? name = asset.TryGetProperty("name", out JsonElement nEl) ? nEl.GetString() : null;
+                    string? browserUrl = asset.TryGetProperty("browser_download_url", out JsonElement bEl) ? bEl.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(browserUrl) &&
+                        !string.IsNullOrWhiteSpace(name) &&
+                        (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        dlUrl = browserUrl;
+                        if (name.Contains("Setup", StringComparison.OrdinalIgnoreCase)) break;
+                    }
+                }
+            }
+
+            dlUrl ??= root.TryGetProperty("downloadUrl", out JsonElement uEl)
+                ? uEl.GetString()
+                : (root.TryGetProperty("url", out JsonElement u2El) ? u2El.GetString() : null);
+
+            if (!Version.TryParse(verStr, out Version? latest) || string.IsNullOrWhiteSpace(dlUrl))
+            {
+                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Invalid update manifest.");
+            }
+
+            string latestStr = $"{latest.Major}.{latest.Minor}.{latest.Build}";
+            if (latest > CurrentVersion)
+            {
+                return new UpdateCheckResult(true, latest, NormalizeDownloadUrl(dlUrl), $"Installed: v{curStr}  |  Available: v{latestStr}");
+            }
+
+            return new UpdateCheckResult(false, latest, null, $"Installed: v{curStr}  |  Latest: v{latestStr} (Up to date)");
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(false, null, null, $"Update check error: {ex.Message}");
+        }
+    }
+
+    private static bool IsInnoSetupInstaller(string exePath)
+    {
+        try
+        {
+            byte[] probe = new byte[512 * 1024];
+            using FileStream fs = File.OpenRead(exePath);
+            int read = fs.Read(probe, 0, probe.Length);
+            string text = Encoding.ASCII.GetString(probe, 0, read);
+            return text.Contains("Inno Setup", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static async Task<(bool Success, string Message)> DownloadAndLaunchSwapAsync(string downloadUrl, Action requestAppExit, CancellationToken ct = default)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "HippoLayUpdate");
+        Directory.CreateDirectory(tempDir);
+
+        string downloadPath = Path.Combine(tempDir, "payload.bin");
+        string newExePath = Path.Combine(tempDir, "Hippolay.exe");
+        string currentExe = Environment.ProcessPath ?? Application.ExecutablePath;
+
+        try
+        {
+            using (var req = new HttpRequestMessage(HttpMethod.Get, NormalizeDownloadUrl(downloadUrl)))
+            {
+                req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.2");
+                using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    return (false, $"Download failed (HTTP {(int)resp.StatusCode}).");
+                }
+
+                await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using FileStream dst = File.Create(downloadPath);
+                await src.CopyToAsync(dst, ct).ConfigureAwait(false);
+            }
+
+            // Detect ZIP ('PK') vs direct EXE ('MZ')
+            byte[] header = new byte[2];
+            await using (FileStream fs = File.OpenRead(downloadPath))
+            {
+                if (await fs.ReadAsync(header, ct).ConfigureAwait(false) < 2)
+                {
+                    return (false, "Downloaded file is empty.");
+                }
+            }
+
+            if (header[0] == (byte)'P' && header[1] == (byte)'K')
+            {
+                if (File.Exists(newExePath)) File.Delete(newExePath);
+                using ZipArchive zip = ZipFile.OpenRead(downloadPath);
+                ZipArchiveEntry? exeEntry = zip.Entries.FirstOrDefault(e =>
+                    e.Name.Equals("Hippolay.exe", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.Equals("SteamMetricsOverlay.exe", StringComparison.OrdinalIgnoreCase));
+                if (exeEntry is null)
+                {
+                    return (false, "ZIP does not contain Hippolay.exe.");
+                }
+                exeEntry.ExtractToFile(newExePath, overwrite: true);
+            }
+            else if (header[0] == (byte)'M' && header[1] == (byte)'Z')
+            {
+                if (IsInnoSetupInstaller(downloadPath))
+                {
+                    string setupExe = Path.Combine(tempDir, "Hippolay-Setup.exe");
+                    File.Copy(downloadPath, setupExe, overwrite: true);
+                    int curPid = Environment.ProcessId;
+                    string setupCmdPath = Path.Combine(tempDir, "run_setup.cmd");
+                    string setupScript =
+                        "@echo off\r\n" +
+                        ":waitloop\r\n" +
+                        $"tasklist /FI \"PID eq {curPid}\" 2>NUL | find /I \"{curPid}\" >NUL\r\n" +
+                        "if not errorlevel 1 (\r\n" +
+                        "  timeout /t 1 /nobreak >NUL\r\n" +
+                        "  goto waitloop\r\n" +
+                        ")\r\n" +
+                        $"\"{setupExe}\" /SILENT /CLOSEAPPLICATIONS\r\n" +
+                        $"start \"\" \"{currentExe}\"\r\n" +
+                        "del \"%~f0\"\r\n";
+                    File.WriteAllText(setupCmdPath, setupScript);
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/C \"{setupCmdPath}\"",
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    });
+                    requestAppExit();
+                    return (true, "Launching installer and restarting...");
+                }
+                File.Copy(downloadPath, newExePath, overwrite: true);
+            }
+            else
+            {
+                return (false, "Downloaded file is not a valid EXE or ZIP (check Drive link permissions).");
+            }
+
+            if (new FileInfo(newExePath).Length < 1024 * 1024)
+            {
+                return (false, "Downloaded EXE appears incomplete.");
+            }
+
+            // Write self-swapper batch script that waits for current PID to exit, replaces EXE, and relaunches
+            int pid = Environment.ProcessId;
+            string cmdPath = Path.Combine(tempDir, "apply_update.cmd");
+            string script =
+                "@echo off\r\n" +
+                ":waitloop\r\n" +
+                $"tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n" +
+                "if not errorlevel 1 (\r\n" +
+                "  timeout /t 1 /nobreak >NUL\r\n" +
+                "  goto waitloop\r\n" +
+                ")\r\n" +
+                $"copy /Y \"{newExePath}\" \"{currentExe}\" >NUL\r\n" +
+                $"start \"\" \"{currentExe}\"\r\n" +
+                "del \"%~f0\"\r\n";
+
+            File.WriteAllText(cmdPath, script);
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/C \"{cmdPath}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false
+            });
+
+            requestAppExit();
+            return (true, "Updating and restarting...");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("UpdateService.DownloadAndLaunchSwapAsync", ex);
+            return (false, $"Update failed: {ex.Message}");
+        }
+    }
+}
+
+public sealed record PatchNoteEntry(string Version, string Date, string[] Notes);
+
+public static class PatchNotesCatalog
+{
+    public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
+    [
+        new PatchNoteEntry("v2.10.0", "2026-12-18",
+        [
+            "Migrated remote auto-updater from Google Drive to GitHub Releases (supports 'owner/repo' or release URL).",
+            "Added full GitHub repository documentation (README.md, .gitignore, and GitHub Actions release workflow)."
+        ]),
+        new PatchNoteEntry("v2.9.9", "2026-12-18",
+        [
+            "Fixed AMD Radeon RX 6900 XT (and other AMD dGPUs) being mislabeled as Integrated GPU when Nvidia SMI is absent.",
+            "Enabled user-mode GPU/ADL/NVML sensors even in Safe Anti-Cheat Mode.",
+            "Allowed ETW FPS monitor to start via Performance Log Users group without full Admin elevation."
+        ]),
+        new PatchNoteEntry("v2.9.8", "2026-12-18",
+        [
+            "Fixed Google Drive 70MB update download timeout (increased HttpClient timeout from 25s to 5m).",
+            "Added update failure popup and error logging to hippolay.log."
+        ]),
+        new PatchNoteEntry("v2.9.7", "2026-12-18",
+        [
+            "Hardened installer against 'code 32' file lock: kills Hippolay.exe process tree and waits up to 4.5s for file handle release before extracting."
+        ]),
+        new PatchNoteEntry("v2.9.6", "2026-12-18",
+        [
+            "Fixed Desktop CPU Temps: Installer registers one-time UAC-free elevated task (HippoLayElevated) for WinRing0/MSR CPU sensors + multi-zone ACPI fallback.",
+            "Added 1-click 'Enable Temps' button on CPU card when running without elevation."
+        ]),
+        new PatchNoteEntry("v2.9.5", "2026-12-17",
+        [
+            "Added detailed Settings: Temp Unit (C/F), FPS Sparkline Target (60/144/240), Overlay Edge Margin (6/12/24px), Text Outline toggle, and Thermal Alert Threshold (75/85/92C).",
+            "Updated local installation cleanly to v2.9.5."
+        ]),
+        new PatchNoteEntry("v2.9.4", "2026-12-17",
+        [
+            "Upgraded Installer with custom HippoLay telemetry sidebar artwork and 'What HippoLay Offers' feature showcase page.",
+            "Added Dark Mode / Day Mode toggle in Theme settings and top window bar.",
+            "Reorganized Settings into matching categories: Theme, Dashboard, In-Game HUD, Game & Perf, and Updates."
+        ]),
+        new PatchNoteEntry("v2.9.3", "2026-12-17",
+        [
+            "Fixed 'DeleteFile failed; code 32' during in-app updates: updater now waits for HippoLay to exit before launching Setup, and Setup kills any lingering process before extracting."
+        ]),
+        new PatchNoteEntry("v2.9.2", "2026-12-17",
+        [
+            "Added rotating error & issue log (%APPDATA%\\SteamMetricsOverlay\\hippolay.log) + 'View Error Log' button in Updates.",
+            "Removed startup Admin prompt dialog so HippoLay launches immediately without nagging."
+        ]),
+        new PatchNoteEntry("v2.9.1", "2026-12-17",
+        [
+            "Fixed 'Parameter is not valid' GDI+ crash on resize/minimize by guarding CreateRoundedRect, card shells, and OnPaint."
+        ]),
+        new PatchNoteEntry("v2.9.0", "2026-12-17",
+        [
+            "Reorganized Settings tabs into Theme, Dashboard, In-Game HUD, Features, & Updates.",
+            "Moved Always-On-Top & Auto-Minimize on Game Launch into Theme; Crosshair & Integrations into Features."
+        ]),
+        new PatchNoteEntry("v2.8.9", "2026-12-17",
+        [
+            "Fixed Network Upload (Mbps) clipping at the bottom of the Network widget.",
+            "Added toggleable Custom Center Crosshair overlay (Dot, Cross, Ring, Chevron) with S/M/L size & color picker."
+        ]),
+        new PatchNoteEntry("v2.8.8", "2026-12-17",
+        [
+            "Removed per-launch Admin UAC prompt (app now opens asInvoker; ETW permissions granted once during install).",
+            "App always opens first before checking for updates, then shows a 'Yes, Install' / 'Later' popup."
+        ]),
+        new PatchNoteEntry("v2.8.7", "2026-12-17",
+        [
+            "Fixed portrait/small-window card collisions (FPS stats vs HUD pill, GPU/RAM subtitle vs progress bar).",
+            "Added Integrations Settings tab with individual ON/OFF toggles:",
+            "  Per-Game Overlay Profiles, Auto High-Performance Power Plan, Thermal Alerts (>85C), Match Benchmark CSV Logger, & Discord Rich Presence."
+        ]),
+        new PatchNoteEntry("v2.8.6", "2026-12-17",
+        [
+            "Auto-measured metric pills & wider Font/Opacity/RAM tabs so labels never clip.",
+            "Scaled Settings row heights (Px(50)) and ellipsis clipping to prevent overlapping subtitles.",
+            "Fixed Spotify 'Pick Song' button width and Active Target text height so tall names never cut off."
+        ]),
+        new PatchNoteEntry("v2.8.5", "2026-12-17",
+        [
+            "Fixed all encoding/mojibake characters and replaced window buttons with crisp vector icons.",
+            "Renamed Studio to Dashboard, removed Minimal view, and added Dashboard card customization in Settings (FPS/GPU/CPU/RAM + widgets).",
+            "Removed Corner & Layout dropdowns; interactive 16:9 Overlay Preview now controls corner + live Backdrop Pill & S/M/L sizing.",
+            "FPS & Temps are now default In-Game metrics, with optional toggles for RAM, Frame Time (ms), Network (Net), and Clock."
+        ]),
+        new PatchNoteEntry("v2.8.4", "2026-12-17",
+        [
+            "Auto-Update now always asks before downloading/installing (with skip-for-session on No).",
+            "Removed top-bar Screen Selection option for a cleaner title bar.",
+            "Added interactive 16:9 In-Game HUD corner preview (click any corner to move overlay) + Arial font & Opacity tabs.",
+            "Added QoL tools: 1-click Copy Telemetry, Reset Session Stats, Auto-Minimize on Game Launch, and Hotkey Cheatsheet."
+        ]),
+        new PatchNoteEntry("v2.8.3", "2026-12-17",
+        [
+            "Switched Dashboard UI to crisp Arial fonts with ClearType subpixel rendering.",
+            "Larger default window (1240x760) with full proportional text scaling on resize.",
+            "Added lightweight 30fps auto-idle gauge animations (0% CPU when settled/minimized)."
+        ]),
+        new PatchNoteEntry("v2.8.2", "2026-12-17",
+        [
+            "Single-file Google Drive installer (Hippolay-Setup-v2.8.2.exe) with version in filename.",
+            "Remote Auto-Update now reads version directly from the Drive file and runs silent installer updates.",
+            "Added in-app Patch Notes viewer and automatic post-update What's New popup."
+        ]),
+        new PatchNoteEntry("v2.8.1", "2026-12-17",
+        [
+            "Fixed '<' JSON parse error in Remote Auto-Update Check.",
+            "Added Installed and Available version numbers in top bar and Settings."
+        ]),
+        new PatchNoteEntry("v2.8.0", "2026-12-17",
+        [
+            "Redesigned custom Bento, Minimal, and GT Cockpit dashboard UI with custom vector icons.",
+            "Added Inno Setup Windows installer (Hippolay-Setup) and Safe Anti-Cheat mode."
+        ])
+    ];
+}
+
+public static class AppLogger
+{
+    private static readonly object Gate = new();
+
+    public static string LogFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "SteamMetricsOverlay",
+        "hippolay.log");
+
+    public static void Info(string message) => Write("INFO", message);
+    public static void Error(string context, Exception ex) => Write("ERROR", $"{context}: {ex.GetType().Name} - {ex.Message}\r\n{ex.StackTrace}");
+    public static void Error(string context, string message) => Write("ERROR", $"{context}: {message}");
+
+    private static void Write(string level, string message)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                string? dir = Path.GetDirectoryName(LogFilePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+                if (File.Exists(LogFilePath) && new FileInfo(LogFilePath).Length > 512 * 1024)
+                {
+                    File.WriteAllText(LogFilePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [INFO] Log rotated\r\n");
+                }
+
+                File.AppendAllText(LogFilePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}\r\n");
+            }
+        }
+        catch
+        {
+            // Never throw from logger
+        }
+    }
+}

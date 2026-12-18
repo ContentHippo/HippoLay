@@ -1,0 +1,736 @@
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using LibreHardwareMonitor.Hardware;
+
+namespace SteamMetricsOverlay.Services;
+
+public sealed class HardwareMonitorService : IDisposable
+{
+    private readonly Computer _computer;
+    private readonly UpdateVisitor _visitor = new();
+    private readonly object _sync = new();
+    private readonly Stopwatch _netClock = Stopwatch.StartNew();
+    private long _lastRxBytes;
+    private long _lastTxBytes;
+    private double _lastNetSampleMs;
+    private long _lastPingMsTick = -5000;
+    private int? _cachedPingMs;
+    private long _lastSysIdle;
+    private long _lastSysKernel;
+    private long _lastSysUser;
+    private string? _nvidiaSmiPath;
+    private bool _nvidiaSmiChecked;
+    private readonly List<PerformanceCounter> _acpiTempCounters = [];
+    private bool _acpiCounterChecked;
+    private PerformanceCounterCategory? _gpuEngineCat;
+    private bool _gpuEngineChecked;
+    private bool _isIntegratedGpu;
+    private bool _opened;
+    private bool _disposed;
+
+    public HardwareMonitorService(bool safeAntiCheatMode = false)
+    {
+        _computer = new Computer
+        {
+            IsCpuEnabled = !safeAntiCheatMode,
+            IsGpuEnabled = true,
+            IsMemoryEnabled = true,
+            IsMotherboardEnabled = !safeAntiCheatMode,
+            IsControllerEnabled = false,
+            IsNetworkEnabled = false,
+            IsStorageEnabled = false
+        };
+
+        try
+        {
+            _computer.Open();
+            _opened = true;
+            AppLogger.Info($"LibreHardwareMonitor opened (SafeAntiCheat={safeAntiCheatMode}, Hardware={_computer.Hardware.Count})");
+        }
+        catch (Exception ex)
+        {
+            _opened = false;
+            AppLogger.Error("LibreHardwareMonitor.Open", ex);
+        }
+    }
+
+    public HardwareSnapshot Poll()
+    {
+        float? cpuTemp = null;
+        float? cpuLoad = null;
+        float? gpuTemp = null;
+        float? gpuLoad = null;
+        float? ramUsedGb = null;
+        float? ramTotalGb = null;
+        float? ramLoadPct = null;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return default;
+            }
+
+            if (_opened)
+            {
+                try
+                {
+                    _computer.Accept(_visitor);
+
+                    ReadCpuSensors(out cpuTemp, out cpuLoad);
+                    ReadBestGpuSensors(out gpuTemp, out gpuLoad);
+                    ReadMemorySensors(out ramUsedGb, out ramTotalGb, out ramLoadPct);
+                }
+                catch
+                {
+                    // Continue gracefully; Win32 fallback still supplies RAM
+                }
+            }
+        }
+
+        // Fallbacks when WinRing0 / kernel sensor driver is blocked (e.g. Windows 11 HVCI)
+        cpuLoad ??= ReadWin32CpuUsage();
+
+        if (cpuTemp is null && _opened)
+        {
+            cpuTemp = ReadMotherboardCpuTempFallback();
+        }
+
+        cpuTemp ??= ReadWindowsAcpiThermalZoneTemp();
+
+        if (gpuTemp is null || gpuLoad is null)
+        {
+            TryReadNvidiaSmi(out float? nvTemp, out float? nvLoad);
+            gpuTemp ??= nvTemp;
+            gpuLoad ??= nvLoad;
+        }
+
+        gpuLoad ??= ReadWindowsGpuEngineUsage();
+
+        // Always fall back to Win32 GlobalMemoryStatusEx if LibreHardwareMonitor RAM sensors are unavailable
+        if (ramUsedGb is null || ramLoadPct is null)
+        {
+            ReadWin32Memory(out float? wUsed, out float? wTotal, out float? wPct);
+            ramUsedGb ??= wUsed;
+            ramTotalGb ??= wTotal;
+            ramLoadPct ??= wPct;
+        }
+
+        ReadNetworkTelemetry(out int? pingMs, out float? downMbps, out float? upMbps);
+
+        bool isIgpu = _isIntegratedGpu;
+
+        return new HardwareSnapshot(
+            GpuTempC: gpuTemp,
+            GpuUsagePct: gpuLoad,
+            CpuTempC: cpuTemp,
+            CpuUsagePct: cpuLoad,
+            RamUsedGb: ramUsedGb,
+            RamTotalGb: ramTotalGb,
+            RamUsagePct: ramLoadPct,
+            PingMs: pingMs,
+            NetDownMbps: downMbps,
+            NetUpMbps: upMbps,
+            IsIntegratedGpu: isIgpu
+        );
+    }
+
+    private void ReadNetworkTelemetry(out int? pingMs, out float? downMbps, out float? upMbps)
+    {
+        downMbps = null;
+        upMbps = null;
+
+        try
+        {
+            long rx = 0;
+            long tx = 0;
+            foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up ||
+                    ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                IPv4InterfaceStatistics stats = ni.GetIPv4Statistics();
+                rx += stats.BytesReceived;
+                tx += stats.BytesSent;
+            }
+
+            double nowMs = _netClock.Elapsed.TotalMilliseconds;
+            if (_lastNetSampleMs > 0)
+            {
+                double dtSec = Math.Max(0.2, (nowMs - _lastNetSampleMs) / 1000.0);
+                long dRx = Math.Max(0, rx - _lastRxBytes);
+                long dTx = Math.Max(0, tx - _lastTxBytes);
+                downMbps = (float)(dRx * 8.0 / 1_000_000.0 / dtSec);
+                upMbps = (float)(dTx * 8.0 / 1_000_000.0 / dtSec);
+            }
+
+            _lastRxBytes = rx;
+            _lastTxBytes = tx;
+            _lastNetSampleMs = nowMs;
+        }
+        catch
+        {
+            // Ignore NIC query errors
+        }
+
+        long pingNow = _netClock.ElapsedMilliseconds;
+        if (pingNow - _lastPingMsTick >= 2500)
+        {
+            _lastPingMsTick = pingNow;
+            try
+            {
+                using var ping = new Ping();
+                PingReply reply = ping.Send("1.1.1.1", 600);
+                _cachedPingMs = reply.Status == IPStatus.Success ? (int)reply.RoundtripTime : null;
+            }
+            catch
+            {
+                _cachedPingMs = null;
+            }
+        }
+
+        pingMs = _cachedPingMs;
+    }
+
+    private void ReadCpuSensors(out float? tempC, out float? loadPct)
+    {
+        tempC = null;
+        loadPct = null;
+
+        IHardware? cpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
+        if (cpu is null)
+        {
+            return;
+        }
+
+        List<ISensor> sensors = EnumerateAllSensors(cpu).ToList();
+
+        // CPU usage: prefer "CPU Total"
+        ISensor? totalLoad = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Load &&
+            s.Value.HasValue &&
+            s.Name.Equals("CPU Total", StringComparison.OrdinalIgnoreCase));
+
+        loadPct = totalLoad?.Value
+            ?? sensors.FirstOrDefault(s => s.SensorType == SensorType.Load && s.Value.HasValue)?.Value;
+
+        // CPU temperature: prefer package/die sensors across Intel (incl. Core Ultra) & AMD Ryzen
+        string[] preferredTempNames =
+        [
+            "Core (Tctl/Tdie)",
+            "CPU (Tctl/Tdie)",
+            "Tctl/Tdie",
+            "CPU Package",
+            "Package",
+            "Core Average",
+            "Core Max",
+            "Tdie",
+            "Tctl",
+            "CCD1 (Tdie)",
+            "CCD2 (Tdie)",
+            "SoC"
+        ];
+
+        foreach (string name in preferredTempNames)
+        {
+            ISensor? match = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Temperature &&
+                s.Value.HasValue &&
+                s.Value.Value > 0f &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            if (match?.Value is float v)
+            {
+                tempC = v;
+                break;
+            }
+        }
+
+        if (tempC is null)
+        {
+            // Fallback: highest positive core temperature
+            var coreTemps = sensors
+                .Where(s => s.SensorType == SensorType.Temperature && s.Value.HasValue && s.Value.Value > 0f)
+                .Select(s => s.Value!.Value)
+                .ToList();
+
+            if (coreTemps.Count > 0)
+            {
+                tempC = coreTemps.Max();
+            }
+        }
+    }
+
+    private void ReadBestGpuSensors(out float? tempC, out float? loadPct)
+    {
+        tempC = null;
+        loadPct = null;
+
+        var gpus = _computer.Hardware
+            .Where(h => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)
+            .ToList();
+
+        if (gpus.Count == 0)
+        {
+            return;
+        }
+
+        // Prefer discrete GPU (NVIDIA/AMD) or whichever GPU has the highest active load
+        IHardware? bestGpu = null;
+        float bestScore = float.MinValue;
+
+        foreach (IHardware gpu in gpus)
+        {
+            ReadSingleGpuSensors(gpu, out float? t, out float? l);
+            bool isDiscrete = IsDiscreteGpu(gpu);
+            float discreteBonus = isDiscrete ? 1000f : 0f;
+            float activeScore = discreteBonus + (l ?? 0f) + (t.HasValue ? 10f : 0f);
+            if (activeScore > bestScore)
+            {
+                bestScore = activeScore;
+                bestGpu = gpu;
+                tempC = t;
+                loadPct = l;
+            }
+        }
+
+        _isIntegratedGpu = bestGpu is not null && !IsDiscreteGpu(bestGpu);
+    }
+
+    private static bool IsDiscreteGpu(IHardware gpu)
+    {
+        if (gpu.HardwareType == HardwareType.GpuNvidia)
+        {
+            return true;
+        }
+
+        if (gpu.HardwareType == HardwareType.GpuIntel)
+        {
+            // Intel Arc A-series / B-series dGPUs (e.g. A770, B580) are discrete; Arc 130V/140V/UHD/Iris are integrated
+            return gpu.Name.Contains("A3", StringComparison.OrdinalIgnoreCase) ||
+                   gpu.Name.Contains("A5", StringComparison.OrdinalIgnoreCase) ||
+                   gpu.Name.Contains("A7", StringComparison.OrdinalIgnoreCase) ||
+                   gpu.Name.Contains("B5", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // AMD: integrated APUs usually report "Radeon(TM) Graphics" or "Vega" without RX/Pro/XT
+        if (gpu.HardwareType == HardwareType.GpuAmd)
+        {
+            return gpu.Name.Contains("RX ", StringComparison.OrdinalIgnoreCase) ||
+                   gpu.Name.Contains("Pro ", StringComparison.OrdinalIgnoreCase) ||
+                   gpu.Name.Contains("XT", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static void ReadSingleGpuSensors(IHardware gpu, out float? tempC, out float? loadPct)
+    {
+        tempC = null;
+        loadPct = null;
+
+        List<ISensor> sensors = EnumerateAllSensors(gpu).ToList();
+
+        string[] preferredTempNames =
+        [
+            "GPU Core",
+            "GPU Edge",
+            "GPU Junction",
+            "GPU Hot Spot",
+            "GPU Package",
+            "GPU Temperature"
+        ];
+        foreach (string name in preferredTempNames)
+        {
+            ISensor? match = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Temperature &&
+                s.Value.HasValue &&
+                s.Value.Value > 0f &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            if (match?.Value is float v)
+            {
+                tempC = v;
+                break;
+            }
+        }
+
+        tempC ??= sensors
+            .FirstOrDefault(s => s.SensorType == SensorType.Temperature && s.Value.HasValue && s.Value.Value > 0f)
+            ?.Value;
+
+        string[] preferredLoadNames = ["GPU Core", "D3D 3D", "GPU Shader"];
+        foreach (string name in preferredLoadNames)
+        {
+            ISensor? match = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Load &&
+                s.Value.HasValue &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            if (match?.Value is float v)
+            {
+                loadPct = v;
+                break;
+            }
+        }
+
+        loadPct ??= sensors
+            .FirstOrDefault(s => s.SensorType == SensorType.Load && s.Value.HasValue)
+            ?.Value;
+    }
+
+    private void ReadMemorySensors(out float? usedGb, out float? totalGb, out float? loadPct)
+    {
+        usedGb = null;
+        totalGb = null;
+        loadPct = null;
+
+        IHardware? mem = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Memory);
+        if (mem is null)
+        {
+            return;
+        }
+
+        List<ISensor> sensors = EnumerateAllSensors(mem).ToList();
+
+        float? used = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Data &&
+            s.Value.HasValue &&
+            s.Name.Equals("Memory Used", StringComparison.OrdinalIgnoreCase))?.Value;
+
+        float? avail = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Data &&
+            s.Value.HasValue &&
+            s.Name.Equals("Memory Available", StringComparison.OrdinalIgnoreCase))?.Value;
+
+        float? load = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Load &&
+            s.Value.HasValue &&
+            s.Name.Equals("Memory", StringComparison.OrdinalIgnoreCase))?.Value;
+
+        if (used.HasValue)
+        {
+            usedGb = used.Value;
+        }
+
+        if (used.HasValue && avail.HasValue)
+        {
+            totalGb = used.Value + avail.Value;
+        }
+
+        if (load.HasValue)
+        {
+            loadPct = load.Value;
+        }
+    }
+
+    private static void ReadWin32Memory(out float? usedGb, out float? totalGb, out float? loadPct)
+    {
+        usedGb = null;
+        totalGb = null;
+        loadPct = null;
+
+        var status = new NativeMethods.MemoryStatusEx
+        {
+            dwLength = (uint)Marshal.SizeOf<NativeMethods.MemoryStatusEx>()
+        };
+
+        if (!NativeMethods.GlobalMemoryStatusEx(ref status) || status.ullTotalPhys == 0)
+        {
+            return;
+        }
+
+        const double bytesPerGiB = 1024.0 * 1024.0 * 1024.0;
+        double total = status.ullTotalPhys / bytesPerGiB;
+        double used = (status.ullTotalPhys - status.ullAvailPhys) / bytesPerGiB;
+
+        totalGb = (float)total;
+        usedGb = (float)used;
+        loadPct = (float)(used / total * 100.0);
+    }
+
+    private float? ReadWin32CpuUsage()
+    {
+        if (!NativeMethods.GetSystemTimes(out long idle, out long kernel, out long user))
+        {
+            return null;
+        }
+
+        long prevIdle = _lastSysIdle;
+        long prevKernel = _lastSysKernel;
+        long prevUser = _lastSysUser;
+
+        _lastSysIdle = idle;
+        _lastSysKernel = kernel;
+        _lastSysUser = user;
+
+        if (prevKernel == 0 && prevUser == 0)
+        {
+            return null;
+        }
+
+        long dIdle = idle - prevIdle;
+        long dKernel = kernel - prevKernel;
+        long dUser = user - prevUser;
+        long total = dKernel + dUser;
+        if (total <= 0)
+        {
+            return null;
+        }
+
+        double busy = (total - dIdle) * 100.0 / total;
+        return (float)Math.Clamp(busy, 0.0, 100.0);
+    }
+
+    private float? ReadMotherboardCpuTempFallback()
+    {
+        lock (_sync)
+        {
+            foreach (IHardware hw in _computer.Hardware)
+            {
+                if (hw.HardwareType != HardwareType.Motherboard) continue;
+                foreach (ISensor s in EnumerateAllSensors(hw))
+                {
+                    if (s.SensorType == SensorType.Temperature && s.Value is > 10f and < 115f &&
+                        (s.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
+                         s.Name.Contains("System", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return s.Value.Value;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private void TryReadNvidiaSmi(out float? tempC, out float? loadPct)
+    {
+        tempC = null;
+        loadPct = null;
+
+        if (!_nvidiaSmiChecked)
+        {
+            _nvidiaSmiChecked = true;
+            string[] candidates =
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")
+            ];
+            _nvidiaSmiPath = candidates.FirstOrDefault(File.Exists);
+        }
+
+        if (string.IsNullOrEmpty(_nvidiaSmiPath))
+        {
+            return;
+        }
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = _nvidiaSmiPath,
+                Arguments = "--query-gpu=temperature.gpu,utilization.gpu --format=csv,noheader,nounits",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            if (proc is null) return;
+            string output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(800);
+
+            string? firstLine = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(firstLine)) return;
+
+            string[] parts = firstLine.Split(',');
+            if (parts.Length >= 2)
+            {
+                if (float.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float t))
+                {
+                    tempC = t;
+                }
+                if (float.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float l))
+                {
+                    loadPct = l;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore nvidia-smi failures
+        }
+    }
+
+    private float? ReadWindowsAcpiThermalZoneTemp()
+    {
+        try
+        {
+            if (!_acpiCounterChecked)
+            {
+                _acpiCounterChecked = true;
+                if (PerformanceCounterCategory.Exists("Thermal Zone Information"))
+                {
+                    var cat = new PerformanceCounterCategory("Thermal Zone Information");
+                    string counterName = cat.CounterExists("High Precision Temperature")
+                        ? "High Precision Temperature"
+                        : "Temperature";
+
+                    foreach (string inst in cat.GetInstanceNames())
+                    {
+                        try
+                        {
+                            var pc = new PerformanceCounter("Thermal Zone Information", counterName, inst, readOnly: true);
+                            _ = pc.NextValue();
+                            _acpiTempCounters.Add(pc);
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            float? bestTemp = null;
+            foreach (PerformanceCounter pc in _acpiTempCounters)
+            {
+                float raw = pc.NextValue();
+                double celsius = pc.CounterName.Contains("High Precision", StringComparison.OrdinalIgnoreCase)
+                    ? (raw / 10.0) - 273.15
+                    : raw - 273.15;
+                if (celsius is > 10.0 and < 115.0 && (!bestTemp.HasValue || celsius > bestTemp.Value))
+                {
+                    bestTemp = (float)celsius;
+                }
+            }
+            return bestTemp;
+        }
+        catch
+        {
+            // Ignore thermal counter failures
+        }
+        return null;
+    }
+
+    private float? ReadWindowsGpuEngineUsage()
+    {
+        try
+        {
+            if (!_gpuEngineChecked)
+            {
+                _gpuEngineChecked = true;
+                if (PerformanceCounterCategory.Exists("GPU Engine"))
+                {
+                    _gpuEngineCat = new PerformanceCounterCategory("GPU Engine");
+                }
+            }
+
+            if (_gpuEngineCat is null)
+            {
+                return null;
+            }
+
+            string[] names = _gpuEngineCat.GetInstanceNames();
+            float sum = 0f;
+            int counted = 0;
+            foreach (string name in names)
+            {
+                if (!name.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                using var pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", name, readOnly: true);
+                sum += pc.NextValue();
+                counted++;
+                if (counted >= 12) break;
+            }
+
+            if (counted > 0)
+            {
+                return Math.Clamp(sum, 0f, 100f);
+            }
+        }
+        catch
+        {
+            // Ignore GPU Engine counter errors
+        }
+        return null;
+    }
+
+    private static IEnumerable<ISensor> EnumerateAllSensors(IHardware hardware)
+    {
+        foreach (ISensor sensor in hardware.Sensors)
+        {
+            yield return sensor;
+        }
+
+        foreach (IHardware sub in hardware.SubHardware)
+        {
+            foreach (ISensor sensor in EnumerateAllSensors(sub))
+            {
+                yield return sensor;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            foreach (PerformanceCounter c in _acpiTempCounters) c.Dispose();
+            _acpiTempCounters.Clear();
+            if (_opened)
+            {
+                try
+                {
+                    _computer.Close();
+                }
+                catch
+                {
+                    // Ignore close errors during shutdown
+                }
+            }
+        }
+    }
+
+    private sealed class UpdateVisitor : IVisitor
+    {
+        public void VisitComputer(IComputer computer) => computer.Traverse(this);
+
+        public void VisitHardware(IHardware hardware)
+        {
+            hardware.Update();
+            foreach (IHardware subHardware in hardware.SubHardware)
+            {
+                subHardware.Accept(this);
+            }
+        }
+
+        public void VisitSensor(ISensor sensor) { }
+
+        public void VisitParameter(IParameter parameter) { }
+    }
+}
+
+public readonly record struct HardwareSnapshot(
+    float? GpuTempC,
+    float? GpuUsagePct,
+    float? CpuTempC,
+    float? CpuUsagePct,
+    float? RamUsedGb,
+    float? RamTotalGb,
+    float? RamUsagePct,
+    int? PingMs,
+    float? NetDownMbps,
+    float? NetUpMbps,
+    bool IsIntegratedGpu
+);

@@ -1,0 +1,372 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using SteamMetricsOverlay.Models;
+
+namespace SteamMetricsOverlay.UI;
+
+/// <summary>
+/// Per-pixel alpha transparent, click-through, always-on-top Win32 layered window.
+/// Renders crisp outlined + drop-shadowed text with zero background, border, or halo.
+/// </summary>
+public sealed class OverlayForm : Form
+{
+    private const int HotkeyIdToggleColor = 0x1001;
+    private const int HotkeyIdToggleVisible = 0x1002;
+    private const int HotkeyIdCycleCorner = 0x1003;
+    private const int HotkeyIdToggleDashboard = 0x1004;
+
+    private string _lastRenderedKey = string.Empty;
+
+    public event Action? ToggleColorRequested;
+    public event Action? ToggleVisibilityRequested;
+    public event Action? CycleCornerRequested;
+    public event Action? ToggleDashboardRequested;
+
+    public OverlayForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        AutoScaleMode = AutoScaleMode.None;
+        Size = new Size(1, 1);
+        Location = new Point(0, 0);
+        DoubleBuffered = false;
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= NativeMethods.WS_EX_LAYERED
+                        | NativeMethods.WS_EX_TRANSPARENT
+                        | NativeMethods.WS_EX_TOPMOST
+                        | NativeMethods.WS_EX_TOOLWINDOW
+                        | NativeMethods.WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+
+        uint mods = NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT;
+        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleColor, mods, (uint)Keys.F9);
+        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleVisible, mods, (uint)Keys.F10);
+        NativeMethods.RegisterHotKey(Handle, HotkeyIdCycleCorner, mods, (uint)Keys.F11);
+        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleDashboard, mods, (uint)Keys.F12);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (Handle != IntPtr.Zero)
+        {
+            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleColor);
+            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleVisible);
+            NativeMethods.UnregisterHotKey(Handle, HotkeyIdCycleCorner);
+            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleDashboard);
+        }
+
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        switch (m.Msg)
+        {
+            case NativeMethods.WM_NCHITTEST:
+                m.Result = (IntPtr)NativeMethods.HTTRANSPARENT;
+                return;
+
+            case NativeMethods.WM_MOUSEACTIVATE:
+                m.Result = (IntPtr)NativeMethods.MA_NOACTIVATE;
+                return;
+
+            case NativeMethods.WM_HOTKEY:
+                int id = m.WParam.ToInt32();
+                if (id == HotkeyIdToggleColor)
+                {
+                    ToggleColorRequested?.Invoke();
+                }
+                else if (id == HotkeyIdToggleVisible)
+                {
+                    ToggleVisibilityRequested?.Invoke();
+                }
+                else if (id == HotkeyIdCycleCorner)
+                {
+                    CycleCornerRequested?.Invoke();
+                }
+                else if (id == HotkeyIdToggleDashboard)
+                {
+                    ToggleDashboardRequested?.Invoke();
+                }
+                return;
+        }
+
+        base.WndProc(ref m);
+    }
+
+    public void EnsureTopMost()
+    {
+        if (!IsHandleCreated || !Visible)
+        {
+            return;
+        }
+
+        NativeMethods.SetWindowPos(
+            Handle,
+            NativeMethods.HWND_TOPMOST,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE
+            | NativeMethods.SWP_NOSIZE
+            | NativeMethods.SWP_NOACTIVATE
+            | NativeMethods.SWP_NOOWNERZORDER);
+    }
+
+    public void RenderOverlay(string text, OverlaySettings settings, bool forceRedraw = false)
+    {
+        if (!IsHandleCreated)
+        {
+            return;
+        }
+
+        if (!settings.Visible || string.IsNullOrWhiteSpace(text))
+        {
+            if (Visible)
+            {
+                Hide();
+            }
+
+            _lastRenderedKey = string.Empty;
+            return;
+        }
+
+        Screen primary = Screen.PrimaryScreen ?? Screen.AllScreens[0];
+        Rectangle screenBounds = primary.Bounds;
+        Rectangle workArea = primary.WorkingArea;
+
+        Color textColor = settings.ResolveTextColor();
+        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{screenBounds.Width}x{screenBounds.Height}";
+
+        if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
+        {
+            return;
+        }
+
+        _lastRenderedKey = renderKey;
+
+        using Bitmap bmp = CreateTextBitmap(text, textColor, settings);
+        Point targetPos = ComputeCornerPosition(bmp.Size, settings.Corner, settings.MarginPx, screenBounds, workArea);
+
+        if (!Visible)
+        {
+            Show();
+        }
+
+        ApplyLayeredBitmap(bmp, targetPos, settings.Opacity);
+        EnsureTopMost();
+    }
+
+    private static Bitmap CreateTextBitmap(string text, Color textColor, OverlaySettings settings)
+    {
+        string[] lines = text.Split('\n');
+        bool rightAlign = settings.Corner is OverlayCorner.TopRight or OverlayCorner.BottomRight;
+
+        using FontFamily family = ResolveFontFamily(settings.FontFamily);
+        FontStyle style = FontStyle.Bold;
+        if (!family.IsStyleAvailable(style))
+        {
+            style = FontStyle.Regular;
+        }
+
+        const float padding = 6f;
+        const float lineGap = 3f;
+
+        // Measure DPI & glyph dimensions via GraphicsPath for pixel-exact bounds
+        float dpiY;
+        using (var tmpBmp = new Bitmap(1, 1, PixelFormat.Format32bppPArgb))
+        using (var tmpG = Graphics.FromImage(tmpBmp))
+        {
+            dpiY = tmpG.DpiY;
+        }
+
+        float emSizePx = settings.FontSizePt * dpiY / 72f;
+        float lineHeightPx = emSizePx * (family.GetLineSpacing(style) / (float)family.GetEmHeight(style));
+
+        var lineWidths = new float[lines.Length];
+        float maxLineWidth = 1f;
+
+        using (var sf = (StringFormat)StringFormat.GenericTypographic.Clone())
+        {
+            sf.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                using var measurePath = new GraphicsPath();
+                measurePath.AddString(lines[i], family, (int)style, emSizePx, PointF.Empty, sf);
+                RectangleF b = measurePath.GetBounds();
+                lineWidths[i] = b.IsEmpty ? 0f : b.Right;
+                if (lineWidths[i] > maxLineWidth)
+                {
+                    maxLineWidth = lineWidths[i];
+                }
+            }
+        }
+
+        int bmpWidth = Math.Max(8, (int)Math.Ceiling(maxLineWidth + padding * 2f + 2f));
+        int bmpHeight = Math.Max(8, (int)Math.Ceiling(lines.Length * lineHeightPx + Math.Max(0, lines.Length - 1) * lineGap + padding * 2f + 2f));
+
+        var bitmap = new Bitmap(bmpWidth, bmpHeight, PixelFormat.Format32bppPArgb);
+        using Graphics g = Graphics.FromImage(bitmap);
+        g.Clear(Color.Transparent);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+        if (settings.OverlayPillBackground)
+        {
+            using var pillBg = new SolidBrush(Color.FromArgb(148, 10, 14, 20));
+            using var pillPen = new Pen(Color.FromArgb(65, textColor), 1f);
+            using var pillPath = new GraphicsPath();
+            float r = 12f;
+            var rect = new RectangleF(1f, 1f, bmpWidth - 2f, bmpHeight - 2f);
+            pillPath.AddArc(rect.Left, rect.Top, r, r, 180, 90);
+            pillPath.AddArc(rect.Right - r, rect.Top, r, r, 270, 90);
+            pillPath.AddArc(rect.Right - r, rect.Bottom - r, r, r, 0, 90);
+            pillPath.AddArc(rect.Left, rect.Bottom - r, r, r, 90, 90);
+            pillPath.CloseFigure();
+            g.FillPath(pillBg, pillPath);
+            g.DrawPath(pillPen, pillPath);
+        }
+
+        using var outlinePen = new Pen(Color.FromArgb(230, 0, 0, 0), 2.2f)
+        {
+            LineJoin = LineJoin.Round
+        };
+        using var shadowBrush = new SolidBrush(Color.FromArgb(145, 0, 0, 0));
+        using var textBrush = new SolidBrush(textColor);
+        using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            float x = rightAlign
+                ? Math.Max(padding, bmpWidth - padding - lineWidths[i] - 1f)
+                : padding;
+            float y = padding + i * (lineHeightPx + lineGap);
+
+            using var shadowPath = new GraphicsPath();
+            shadowPath.AddString(lines[i], family, (int)style, emSizePx, new PointF(x + 1.3f, y + 1.3f), format);
+            g.FillPath(shadowBrush, shadowPath);
+
+            using var textPath = new GraphicsPath();
+            textPath.AddString(lines[i], family, (int)style, emSizePx, new PointF(x, y), format);
+            if (settings.OverlayTextOutline) g.DrawPath(outlinePen, textPath);
+            g.FillPath(textBrush, textPath);
+        }
+
+        return bitmap;
+    }
+
+    private static FontFamily ResolveFontFamily(string requestedName)
+    {
+        try
+        {
+            return new FontFamily(requestedName);
+        }
+        catch
+        {
+            try
+            {
+                return new FontFamily("Consolas");
+            }
+            catch
+            {
+                return new FontFamily(GenericFontFamilies.Monospace);
+            }
+        }
+    }
+
+    private static Point ComputeCornerPosition(
+        Size size,
+        OverlayCorner corner,
+        int margin,
+        Rectangle bounds,
+        Rectangle workArea)
+    {
+        return corner switch
+        {
+            OverlayCorner.TopLeft => new Point(bounds.Left + margin, bounds.Top + margin),
+            OverlayCorner.TopRight => new Point(bounds.Right - size.Width - margin, bounds.Top + margin),
+            OverlayCorner.BottomRight => new Point(workArea.Right - size.Width - margin, workArea.Bottom - size.Height - margin),
+            OverlayCorner.BottomLeft => new Point(workArea.Left + margin, workArea.Bottom - size.Height - margin),
+            _ => new Point(bounds.Left + margin, bounds.Top + margin)
+        };
+    }
+
+    private void ApplyLayeredBitmap(Bitmap bitmap, Point destination, byte opacity)
+    {
+        IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        IntPtr memDc = NativeMethods.CreateCompatibleDC(screenDc);
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBitmap = IntPtr.Zero;
+
+        try
+        {
+            hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+            oldBitmap = NativeMethods.SelectObject(memDc, hBitmap);
+
+            var size = new NativeMethods.Size(bitmap.Width, bitmap.Height);
+            var srcPoint = new NativeMethods.Point(0, 0);
+            var dstPoint = new NativeMethods.Point(destination.X, destination.Y);
+            var blend = new NativeMethods.BlendFunction
+            {
+                BlendOp = NativeMethods.AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = opacity,
+                AlphaFormat = NativeMethods.AC_SRC_ALPHA
+            };
+
+            NativeMethods.UpdateLayeredWindow(
+                Handle,
+                screenDc,
+                ref dstPoint,
+                ref size,
+                memDc,
+                ref srcPoint,
+                0,
+                ref blend,
+                NativeMethods.ULW_ALPHA);
+        }
+        finally
+        {
+            if (oldBitmap != IntPtr.Zero)
+            {
+                NativeMethods.SelectObject(memDc, oldBitmap);
+            }
+
+            if (hBitmap != IntPtr.Zero)
+            {
+                NativeMethods.DeleteObject(hBitmap);
+            }
+
+            if (memDc != IntPtr.Zero)
+            {
+                NativeMethods.DeleteDC(memDc);
+            }
+
+            if (screenDc != IntPtr.Zero)
+            {
+                NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+    }
+}

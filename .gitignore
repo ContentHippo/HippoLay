@@ -1,0 +1,14 @@
+# .NET build outputs
+bin/
+obj/
+publish/
+dist/
+*.user
+*.suo
+.vs/
+.vscode/
+
+# Logs & local runtime artifacts
+*.log
+*.tmp
+*.bak
