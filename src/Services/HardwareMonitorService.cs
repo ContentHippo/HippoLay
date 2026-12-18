@@ -26,6 +26,8 @@ public sealed class HardwareMonitorService : IDisposable
     private PerformanceCounterCategory? _gpuEngineCat;
     private bool _gpuEngineChecked;
     private bool _isIntegratedGpu;
+    private string? _gpuName;
+    private string? _cpuName;
     private bool _opened;
     private bool _disposed;
 
@@ -120,6 +122,8 @@ public sealed class HardwareMonitorService : IDisposable
         ReadNetworkTelemetry(out int? pingMs, out float? downMbps, out float? upMbps);
 
         bool isIgpu = _isIntegratedGpu;
+        _cpuName ??= ReadRegistryCpuName();
+        _gpuName ??= ReadRegistryGpuName();
 
         return new HardwareSnapshot(
             GpuTempC: gpuTemp,
@@ -132,7 +136,9 @@ public sealed class HardwareMonitorService : IDisposable
             PingMs: pingMs,
             NetDownMbps: downMbps,
             NetUpMbps: upMbps,
-            IsIntegratedGpu: isIgpu
+            IsIntegratedGpu: isIgpu,
+            GpuName: _gpuName,
+            CpuName: _cpuName
         );
     }
 
@@ -206,6 +212,7 @@ public sealed class HardwareMonitorService : IDisposable
         {
             return;
         }
+        if (!string.IsNullOrWhiteSpace(cpu.Name)) _cpuName = cpu.Name.Trim();
 
         List<ISensor> sensors = EnumerateAllSensors(cpu).ToList();
 
@@ -299,6 +306,53 @@ public sealed class HardwareMonitorService : IDisposable
         }
 
         _isIntegratedGpu = bestGpu is not null && !IsDiscreteGpu(bestGpu);
+        if (bestGpu is not null && !string.IsNullOrWhiteSpace(bestGpu.Name)) _gpuName = bestGpu.Name.Trim();
+    }
+
+    private static string? ReadRegistryCpuName()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            string? raw = key?.GetValue("ProcessorNameString") as string;
+            return string.IsNullOrWhiteSpace(raw) ? null : string.Join(' ', raw.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadRegistryGpuName()
+    {
+        try
+        {
+            using var baseKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            if (baseKey is null) return null;
+            string? fallback = null;
+            foreach (string sub in baseKey.GetSubKeyNames())
+            {
+                if (!int.TryParse(sub, out _)) continue;
+                using var adapter = baseKey.OpenSubKey(sub);
+                string? desc = adapter?.GetValue("DriverDesc") as string;
+                if (string.IsNullOrWhiteSpace(desc) || desc.Contains("Microsoft Basic", StringComparison.OrdinalIgnoreCase)) continue;
+                if (desc.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("GTX", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("RX ", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("Arc ", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+                    desc.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
+                {
+                    return desc.Trim();
+                }
+                fallback ??= desc.Trim();
+            }
+            return fallback;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool IsDiscreteGpu(IHardware gpu)
@@ -732,5 +786,7 @@ public readonly record struct HardwareSnapshot(
     int? PingMs,
     float? NetDownMbps,
     float? NetUpMbps,
-    bool IsIntegratedGpu
+    bool IsIntegratedGpu,
+    string? GpuName = null,
+    string? CpuName = null
 );

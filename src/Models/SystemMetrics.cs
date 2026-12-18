@@ -15,5 +15,7 @@ public readonly record struct SystemMetrics(
     int? PingMs = null,
     float? NetDownMbps = null,
     float? NetUpMbps = null,
-    bool IsIntegratedGpu = false
+    bool IsIntegratedGpu = false,
+    string? GpuName = null,
+    string? CpuName = null
 );

@@ -187,7 +187,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             PingMs: hw.PingMs,
             NetDownMbps: hw.NetDownMbps,
             NetUpMbps: hw.NetUpMbps,
-            IsIntegratedGpu: hw.IsIntegratedGpu
+            IsIntegratedGpu: hw.IsIntegratedGpu,
+            GpuName: hw.GpuName,
+            CpuName: hw.CpuName
         );
 
         bool gameActiveNow = shouldShowOverlay && _settings.Visible;

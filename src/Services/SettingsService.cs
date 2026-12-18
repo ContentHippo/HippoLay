@@ -378,6 +378,11 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.1", "2026-12-18",
+        [
+            "Dashboard GPU and CPU cards now display detected hardware model names (e.g. RX 6900 XT, Ryzen / Core CPU) via LibreHardwareMonitor & Windows Registry.",
+            "Increased portrait RAM card height (98px) so usage value never touches USED bar."
+        ]),
         new PatchNoteEntry("v2.10.0", "2026-12-18",
         [
             "Migrated remote auto-updater from Google Drive to GitHub Releases (supports 'owner/repo' or release URL).",

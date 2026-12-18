@@ -933,8 +933,8 @@ public sealed class DashboardForm : Form
             DrawStudioCpuButton(g, new Rectangle(area.Left + halfW + gap, y, area.Width - halfW - gap, metricH), palette);
             y += metricH + gap;
 
-            DrawStudioRamButton(g, new Rectangle(area.Left, y, area.Width, 84), palette);
-            y += 84 + gap;
+            DrawStudioRamButton(g, new Rectangle(area.Left, y, area.Width, 98), palette);
+            y += 98 + gap;
 
             if (_settings.WidgetSpotifyEnabled && y + spotifyH <= area.Bottom)
             {
@@ -1118,10 +1118,11 @@ public sealed class DashboardForm : Form
         g.DrawString(heroStr, valFont, valBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
 
         float subY = heroY + valFont.Height + 2;
-        if (igpuNoTemp && subY + Px(14) <= rect.Bottom - 32)
+        string? gpuSub = igpuNoTemp ? "SHARED THERMAL" : _metrics.GpuName;
+        if (!string.IsNullOrWhiteSpace(gpuSub) && subY + Px(14) <= rect.Bottom - 32)
         {
             using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-            g.DrawString("SHARED THERMAL", subFont, mutedBrush, rect.Left + 16, subY, StringFormat.GenericTypographic);
+            g.DrawString(gpuSub, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
         }
 
         DrawMetricLoadBar(g, rect, "UTILIZATION", _metrics.GpuUsagePct, _smoothedGpuLoad, palette.Primary);
@@ -1164,6 +1165,12 @@ public sealed class DashboardForm : Form
         if (!_metrics.CpuTempC.HasValue && !_settings.SafeAntiCheatMode && !Program.IsRunningAsAdministrator() && subY + Px(22) <= rect.Bottom - 32)
         {
             DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, (int)Px(112), (int)Px(22)), "Enable Temps", palette.Secondary, true, Program.EnableOneTimeElevatedSensors);
+        }
+        else if (!string.IsNullOrWhiteSpace(_metrics.CpuName) && subY + Px(14) <= rect.Bottom - 32)
+        {
+            using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var muted = new SolidBrush(TextMutedColor);
+            g.DrawString(_metrics.CpuName, subFont, muted, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
         }
 
         DrawMetricLoadBar(g, rect, "LOAD", _metrics.CpuUsagePct, _smoothedCpuLoad, palette.Secondary);
