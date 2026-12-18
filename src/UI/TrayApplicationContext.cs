@@ -36,6 +36,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly DiscordRpcHelper _discordRpc = new();
     private long _lastThermalAlertMs = -60000;
     private string _activeProfileGame = string.Empty;
+    private Screen? _activeGameScreen;
+    private readonly Queue<int> _fpsLowQueue = new(180);
 
     public TrayApplicationContext()
     {
@@ -53,12 +55,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         _overlayForm.ToggleVisibilityRequested += ToggleVisibility;
         _overlayForm.CycleCornerRequested += CycleCorner;
         _overlayForm.ToggleDashboardRequested += ToggleDashboard;
+        _overlayForm.ScreenshotRequested += CaptureGameScreenshot;
 
         _dashboardForm = new DashboardForm();
         _dashboardForm.VisibleChanged += (_, _) => SyncMenuChecks();
         _dashboardForm.SettingsChanged += SaveAndRefresh;
         _dashboardForm.AddCustomGameRequested += AddCustomGame;
         _dashboardForm.CheckForUpdatesRequested += () => _ = CheckForUpdatesAsync(interactive: true);
+        _dashboardForm.CaptureScreenshotRequested += CaptureGameScreenshot;
         _dashboardForm.ExitRequested += ExitThread;
 
         // Ensure window handle exists so global hotkeys work even if initially hidden
@@ -71,9 +75,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             onOpenDashboard: () => { _dashboardForm.RestoreAndFocus(); _dashboardForm.UpdateMetrics(_latestMetrics, _settings); },
             onOpenSettings: OpenDashboardSettings,
             onToggleOverlay: ToggleVisibility,
-            onSetViewMode: mode => { _settings.DashboardView = mode; SaveAndRefresh(); },
+            onToggleDayMode: isDay => { _settings.IsDayMode = isDay; SaveAndRefresh(); },
             onSetActivationMode: SetActivationMode,
             onToggleStartup: ToggleStartup,
+            onCaptureScreenshot: CaptureGameScreenshot,
             onExit: ExitThread
         );
 
@@ -170,7 +175,14 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         HardwareSnapshot hw = _latestHardware.Value;
         int? fps = _fpsMonitor.GetCurrentFps();
-        bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe);
+        if (fps is > 0 and int liveFps)
+        {
+            if (_fpsLowQueue.Count >= 180) _fpsLowQueue.Dequeue();
+            _fpsLowQueue.Enqueue(liveFps);
+        }
+
+        bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe, out Screen? activeScreen);
+        _activeGameScreen = activeScreen;
 
         _latestMetrics = new SystemMetrics(
             Fps: fps,
@@ -239,6 +251,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (now - _lastThermalAlertMs >= 60000)
             {
                 _lastThermalAlertMs = now;
+                AudioCueService.PlayThermalAlert(_settings.AudioFeedbackEnabled);
                 _trayIcon.ShowBalloonTip(3500, "HippoLay Thermal Alert",
                     $"High temp detected (GPU: {hw.GpuTempC:0}\u00B0C, CPU: {hw.CpuTempC:0}\u00B0C)", ToolTipIcon.Warning);
             }
@@ -251,6 +264,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         else
         {
             _discordRpc.Clear();
+        }
+
+        if (gameActiveNow && !_wasGameActive)
+        {
+            AudioCueService.PlayGameHooked(_settings.AudioFeedbackEnabled);
         }
 
         if (_settings.AutoMinimizeOnGame && gameActiveNow != _wasGameActive)
@@ -271,30 +289,50 @@ public sealed class TrayApplicationContext : ApplicationContext
             _dashboardForm.UpdateMetrics(_latestMetrics, _settings);
         }
 
-        _crosshairForm.RenderCrosshair(shouldShowOverlay, _settings);
+        _crosshairForm.RenderCrosshair(shouldShowOverlay, _settings, _activeGameScreen);
 
         if (!shouldShowOverlay)
         {
-            _overlayForm.RenderOverlay(string.Empty, _settings, forceRedraw);
+            _overlayForm.RenderOverlay(string.Empty, _settings, forceRedraw, _activeGameScreen);
             return;
         }
 
-        string text = FormatMetrics(_latestMetrics, _settings);
-        _overlayForm.RenderOverlay(text, _settings, forceRedraw);
+        int? onePctLow = ComputeOnePctLow();
+        string text = FormatMetrics(_latestMetrics, _settings, onePctLow);
+        _overlayForm.RenderOverlay(text, _settings, forceRedraw, _activeGameScreen);
     }
 
-    private static string FormatMetrics(SystemMetrics m, OverlaySettings s)
+    private int? ComputeOnePctLow()
     {
-        var parts = new List<string>(4);
+        if (_fpsLowQueue.Count < 10) return null;
+        int[] sorted = _fpsLowQueue.ToArray();
+        Array.Sort(sorted);
+        return sorted[Math.Max(0, (int)Math.Floor(sorted.Length * 0.01))];
+    }
+
+    private void CaptureGameScreenshot()
+    {
+        string? saved = SystemQolService.CaptureScreenshot(_activeGameScreen);
+        if (!string.IsNullOrEmpty(saved))
+        {
+            AudioCueService.PlayScreenshot(_settings.AudioFeedbackEnabled);
+            _dashboardForm.NotifyScreenshotSaved();
+        }
+    }
+
+    private static string FormatMetrics(SystemMetrics m, OverlaySettings s, int? onePctLow = null)
+    {
+        var parts = new List<string>(6);
         bool single = s.LayoutMode == OverlayLayoutMode.SingleLine;
 
         if (s.ShowFps)
         {
             string fpsVal = m.Fps.HasValue ? m.Fps.Value.ToString(CultureInfo.InvariantCulture) : "--";
+            string lowSuffix = s.ShowOnePctLowInOverlay && onePctLow.HasValue ? $" (1% {onePctLow.Value})" : string.Empty;
             string ftSuffix = s.ShowFrameTimeInOverlay && m.Fps is > 0
                 ? $" ({(1000.0 / m.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture)}ms)"
                 : string.Empty;
-            parts.Add(single ? $"FPS {fpsVal}{ftSuffix}" : $"FPS  {fpsVal}{ftSuffix}");
+            parts.Add(single ? $"FPS {fpsVal}{lowSuffix}{ftSuffix}" : $"FPS  {fpsVal}{lowSuffix}{ftSuffix}");
         }
 
         if (s.ShowGpu)
@@ -757,9 +795,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         private readonly Action _onOpenDashboard;
         private readonly Action _onOpenSettings;
         private readonly Action _onToggleOverlay;
-        private readonly Action<DashboardViewMode> _onSetViewMode;
+        private readonly Action<bool> _onToggleDayMode;
         private readonly Action<OverlayActivationMode> _onSetActivationMode;
         private readonly Action _onToggleStartup;
+        private readonly Action _onCaptureScreenshot;
         private readonly Action _onExit;
 
         private readonly List<(Rectangle Rect, Action OnClick)> _items = new(16);
@@ -771,17 +810,19 @@ public sealed class TrayApplicationContext : ApplicationContext
             Action onOpenDashboard,
             Action onOpenSettings,
             Action onToggleOverlay,
-            Action<DashboardViewMode> onSetViewMode,
+            Action<bool> onToggleDayMode,
             Action<OverlayActivationMode> onSetActivationMode,
             Action onToggleStartup,
+            Action onCaptureScreenshot,
             Action onExit)
         {
             _onOpenDashboard = onOpenDashboard;
             _onOpenSettings = onOpenSettings;
             _onToggleOverlay = onToggleOverlay;
-            _onSetViewMode = onSetViewMode;
+            _onToggleDayMode = onToggleDayMode;
             _onSetActivationMode = onSetActivationMode;
             _onToggleStartup = onToggleStartup;
+            _onCaptureScreenshot = onCaptureScreenshot;
             _onExit = onExit;
 
             FormBorderStyle = FormBorderStyle.None;
@@ -789,7 +830,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(300, 366);
+            Size = new Size(300, 412);
             BackColor = Color.FromArgb(20, 23, 32);
             DoubleBuffered = true;
         }
@@ -912,19 +953,21 @@ public sealed class TrayApplicationContext : ApplicationContext
             DrawMiniStat(g, new Rectangle(x + colW * 3, y + 4, w - colW * 3, 34), "RAM", ramS, Color.FromArgb(180, 194, 212));
             y += 52;
 
-            DrawMenuRow(g, new Rectangle(x, y, w, 30), "Open HippoLay", "Ctrl+Shift+F12", false, _onOpenDashboard);
-            y += 32;
-            DrawMenuRow(g, new Rectangle(x, y, w, 30), "Settings & Themes", "", false, _onOpenSettings);
-            y += 36;
+            DrawMenuRow(g, new Rectangle(x, y, w, 28), "Open HippoLay", "Ctrl+Shift+F12", false, _onOpenDashboard);
+            y += 30;
+            DrawMenuRow(g, new Rectangle(x, y, w, 28), "Capture Screenshot", "Ctrl+Shift+F8", false, _onCaptureScreenshot);
+            y += 30;
+            DrawMenuRow(g, new Rectangle(x, y, w, 28), "Settings & Themes", "", false, _onOpenSettings);
+            y += 34;
 
             DrawDivider(g, x, y, w);
             y += 10;
 
-            DrawSectionLabel(g, x + 4, y, "VIEW");
+            DrawSectionLabel(g, x + 4, y, "APPEARANCE");
             y += 16;
             DrawInlineSegment(g, new Rectangle(x, y, w, 26), palette.Primary,
-                ["Studio", "Minimal"], _settings.DashboardView == DashboardViewMode.Minimal ? 1 : 0,
-                idx => _onSetViewMode(idx == 1 ? DashboardViewMode.Minimal : DashboardViewMode.Bento));
+                ["Dark Mode", "Day Mode"], _settings.IsDayMode ? 1 : 0,
+                idx => _onToggleDayMode(idx == 1));
             y += 34;
 
             DrawSectionLabel(g, x + 4, y, "OVERLAY DETECTION");

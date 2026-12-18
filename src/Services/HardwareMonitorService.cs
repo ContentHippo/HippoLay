@@ -24,6 +24,8 @@ public sealed class HardwareMonitorService : IDisposable
     private readonly List<PerformanceCounter> _acpiTempCounters = [];
     private bool _acpiCounterChecked;
     private PerformanceCounterCategory? _gpuEngineCat;
+    private readonly List<PerformanceCounter> _gpuEngineCounters = [];
+    private long _gpuEngineLastRefreshTick = -60000;
     private bool _gpuEngineChecked;
     private bool _isIntegratedGpu;
     private string? _gpuName;
@@ -796,23 +798,45 @@ public sealed class HardwareMonitorService : IDisposable
                 return null;
             }
 
-            string[] names = _gpuEngineCat.GetInstanceNames();
-            float sum = 0f;
-            int counted = 0;
-            foreach (string name in names)
+            long now = Environment.TickCount64;
+            if (now - _gpuEngineLastRefreshTick >= 30000 || _gpuEngineCounters.Count == 0)
             {
-                if (!name.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                _gpuEngineLastRefreshTick = now;
+                foreach (PerformanceCounter old in _gpuEngineCounters) old.Dispose();
+                _gpuEngineCounters.Clear();
 
-                using var pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", name, readOnly: true);
-                sum += pc.NextValue();
-                counted++;
-                if (counted >= 12) break;
+                string[] names = _gpuEngineCat.GetInstanceNames();
+                foreach (string name in names)
+                {
+                    if (!name.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        var pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", name, readOnly: true);
+                        _ = pc.NextValue();
+                        _gpuEngineCounters.Add(pc);
+                        if (_gpuEngineCounters.Count >= 10) break;
+                    }
+                    catch { }
+                }
             }
 
-            if (counted > 0)
+            float sum = 0f;
+            int valid = 0;
+            for (int i = _gpuEngineCounters.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    sum += _gpuEngineCounters[i].NextValue();
+                    valid++;
+                }
+                catch
+                {
+                    _gpuEngineCounters[i].Dispose();
+                    _gpuEngineCounters.RemoveAt(i);
+                }
+            }
+
+            if (valid > 0)
             {
                 return Math.Clamp(sum, 0f, 100f);
             }
@@ -852,6 +876,8 @@ public sealed class HardwareMonitorService : IDisposable
             _disposed = true;
             foreach (PerformanceCounter c in _acpiTempCounters) c.Dispose();
             _acpiTempCounters.Clear();
+            foreach (PerformanceCounter c in _gpuEngineCounters) c.Dispose();
+            _gpuEngineCounters.Clear();
             if (_opened)
             {
                 try

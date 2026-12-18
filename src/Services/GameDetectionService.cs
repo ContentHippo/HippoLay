@@ -19,14 +19,40 @@ public sealed class GameDetectionService
     private string? _cachedExePath;
     private string? _cachedExeName;
 
+    private static readonly HashSet<string> AlwaysExcludedExes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "opera_gx.exe",
+        "brave.exe", "vivaldi.exe", "arc.exe", "zen.exe", "waterfox.exe", "librewolf.exe",
+        "discord.exe", "discordptb.exe", "discordcanary.exe", "spotify.exe", "vlc.exe",
+        "mpc-hc64.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
+        "eadesktop.exe", "ealauncher.exe", "battle.net.exe", "upc.exe", "galaxyclient.exe",
+        "riotclientservices.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "wallpaper32.exe",
+        "wallpaper64.exe", "webwallpaper32.exe", "applicationframehost.exe", "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe", "shellhost.exe", "searchhost.exe", "lockapp.exe",
+        "systemsettings.exe", "taskmgr.exe", "code.exe", "devenv.exe", "windowsterminal.exe",
+        "wt.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "notepad.exe",
+        "notepad++.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe",
+        "teams.exe", "ms-teams.exe", "slack.exe", "zoom.exe", "hippolay.exe"
+    };
+
+    private static readonly HashSet<string> ShellWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow", "NotifyIconOverflowWindow", "TaskListThumbnailWnd"
+    };
+
     public GameDetectionService(EtwFpsMonitorService fpsMonitor)
     {
         _fpsMonitor = fpsMonitor;
     }
 
-    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName)
+    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName) =>
+        ShouldDisplayOverlay(settings, out activeExeName, out _);
+
+    public bool ShouldDisplayOverlay(OverlaySettings settings, out string? activeExeName, out Screen? activeScreen)
     {
         activeExeName = null;
+        activeScreen = null;
 
         if (!settings.Visible)
         {
@@ -39,7 +65,13 @@ public sealed class GameDetectionService
         }
 
         IntPtr fgHwnd = NativeMethods.GetForegroundWindow();
-        if (fgHwnd == IntPtr.Zero)
+        if (fgHwnd == IntPtr.Zero || !NativeMethods.IsWindowVisible(fgHwnd) || NativeMethods.IsIconic(fgHwnd))
+        {
+            return false;
+        }
+
+        var clsSb = new StringBuilder(128);
+        if (NativeMethods.GetClassName(fgHwnd, clsSb, clsSb.Capacity) > 0 && ShellWindowClasses.Contains(clsSb.ToString()))
         {
             return false;
         }
@@ -59,22 +91,22 @@ public sealed class GameDetectionService
             return false;
         }
 
-        // 1. Excluded non-game apps (launchers, browsers, desktop shell, editors) never trigger game mode
-        foreach (string excluded in settings.ExcludedExes)
+        // 1. Non-game apps (browsers, desktop shell, launchers, terminals, editors) never trigger game overlay
+        if (AlwaysExcludedExes.Contains(exeName) ||
+            settings.ExcludedExes.Any(e => exeName.Equals(e, StringComparison.OrdinalIgnoreCase)))
         {
-            if (exeName.Equals(excluded, StringComparison.OrdinalIgnoreCase))
+            return false;
+        }
+
+        // 2. Explicit user/known game executable list (with live-3D guard for shared runtimes like javaw.exe)
+        if (settings.CustomGameExes.Any(c => exeName.Equals(c, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (exeName.Equals("javaw.exe", StringComparison.OrdinalIgnoreCase) && !_fpsMonitor.IsPidPresenting(pid))
             {
                 return false;
             }
-        }
-
-        // 2. Explicit user/known game executable list (Fortnite, Valorant, CS2, custom added games, etc.)
-        foreach (string customExe in settings.CustomGameExes)
-        {
-            if (exeName.Equals(customExe, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
+            activeScreen = Screen.FromHandle(fgHwnd);
+            return true;
         }
 
         // 3. Steam / Epic / GOG / Ubisoft / EA / Battle.net / Riot / Xbox library paths
@@ -85,16 +117,22 @@ public sealed class GameDetectionService
                 if (!string.IsNullOrWhiteSpace(keyword) &&
                     exePath.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 {
+                    activeScreen = Screen.FromHandle(fgHwnd);
                     return true;
                 }
             }
         }
 
-        // 4. In Smart Auto-Detect mode, allow fullscreen/borderless windows that are actively presenting 3D frames
+        // 4. In Smart Auto-Detect mode, only attach to fullscreen/borderless non-system windows actively presenting 3D frames
         if (settings.ActivationMode == OverlayActivationMode.GamesAutoDetect)
         {
-            if (_fpsMonitor.IsPidPresenting(pid) && IsFullscreenOrBorderless(fgHwnd))
+            bool isSystemDir = !string.IsNullOrEmpty(exePath) &&
+                (exePath.Contains(@"\Windows\", StringComparison.OrdinalIgnoreCase) ||
+                 exePath.Contains(@"\Microsoft\", StringComparison.OrdinalIgnoreCase));
+
+            if (!isSystemDir && _fpsMonitor.IsPidPresenting(pid) && IsFullscreenOrBorderless(fgHwnd))
             {
+                activeScreen = Screen.FromHandle(fgHwnd);
                 return true;
             }
         }

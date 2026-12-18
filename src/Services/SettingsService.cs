@@ -511,6 +511,14 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.12.0", "2026-12-18",
+        [
+            "Strict Game-Only Overlay & Crosshair: blocks desktop shell classes (Progman/WorkerW/Tray), browsers (Chrome/Edge/Firefox/Opera/Brave/Arc/Zen), Wallpaper Engine, terminals, and editors; follows the active game monitor.",
+            "Lightweight Performance: caches Windows GPU Engine counters (30s refresh), caches Overlay DPI, and stops animation timers when idle or when Smooth Animations is OFF.",
+            "Smooth Animations Toggle: smoothly animates gauges, arcs, LED bars, update shimmer, and Spotify vinyl (when playing), toggleable under Settings -> Appearance.",
+            "Audio Integration & QOL: added UI/Telemetry Audio Cues (game hook, screenshot, thermal alerts, clicks), System Master Volume & Mute pill in Audio Deck, 1-Click RAM Clean button, Ctrl+Shift+F8 Screenshot capture, and 1% Low HUD metric toggle.",
+            "Visual Bug Fixes: fixed Day Mode contrast across dropdowns/switches/toggles/sliders, fixed text overlap on narrow/portrait widths, and added scrollable clipping to Settings."
+        ]),
         new PatchNoteEntry("v2.11.6", "2026-12-18",
         [
             "Completed full rebrand to HippoLay across namespaces, assemblies, solution, installer, AppData, ETW session, mutex, and startup tasks."

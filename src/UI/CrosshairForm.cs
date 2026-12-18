@@ -39,7 +39,7 @@ public sealed class CrosshairForm : Form
         }
     }
 
-    public void RenderCrosshair(bool visible, OverlaySettings settings)
+    public void RenderCrosshair(bool visible, OverlaySettings settings, Screen? targetScreen = null)
     {
         if (!visible || !settings.CrosshairEnabled)
         {
@@ -51,9 +51,9 @@ public sealed class CrosshairForm : Form
             return;
         }
 
-        Screen primary = Screen.PrimaryScreen ?? Screen.AllScreens[0];
+        Screen primary = targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
         Rectangle sb = primary.Bounds;
-        string key = $"{settings.CrosshairStyle}|{settings.CrosshairColorArgb}|{settings.CrosshairSizePx}|{sb.Width}x{sb.Height}";
+        string key = $"{settings.CrosshairStyle}|{settings.CrosshairColorArgb}|{settings.CrosshairSizePx}|{sb.Left},{sb.Top},{sb.Width}x{sb.Height}";
 
         if (key == _lastKey && Visible)
         {

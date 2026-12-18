@@ -16,13 +16,16 @@ public sealed class OverlayForm : Form
     private const int HotkeyIdToggleVisible = 0x1002;
     private const int HotkeyIdCycleCorner = 0x1003;
     private const int HotkeyIdToggleDashboard = 0x1004;
+    private const int HotkeyIdScreenshot = 0x1005;
 
     private string _lastRenderedKey = string.Empty;
+    private float _cachedDpiY = 96f;
 
     public event Action? ToggleColorRequested;
     public event Action? ToggleVisibilityRequested;
     public event Action? CycleCornerRequested;
     public event Action? ToggleDashboardRequested;
+    public event Action? ScreenshotRequested;
 
     public OverlayForm()
     {
@@ -61,6 +64,9 @@ public sealed class OverlayForm : Form
         NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleVisible, mods, (uint)Keys.F10);
         NativeMethods.RegisterHotKey(Handle, HotkeyIdCycleCorner, mods, (uint)Keys.F11);
         NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleDashboard, mods, (uint)Keys.F12);
+        NativeMethods.RegisterHotKey(Handle, HotkeyIdScreenshot, mods, (uint)Keys.F8);
+        using Graphics g = Graphics.FromHwnd(Handle);
+        _cachedDpiY = g.DpiY > 0 ? g.DpiY : 96f;
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -71,6 +77,7 @@ public sealed class OverlayForm : Form
             NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleVisible);
             NativeMethods.UnregisterHotKey(Handle, HotkeyIdCycleCorner);
             NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleDashboard);
+            NativeMethods.UnregisterHotKey(Handle, HotkeyIdScreenshot);
         }
 
         base.OnHandleDestroyed(e);
@@ -106,6 +113,10 @@ public sealed class OverlayForm : Form
                 {
                     ToggleDashboardRequested?.Invoke();
                 }
+                else if (id == HotkeyIdScreenshot)
+                {
+                    ScreenshotRequested?.Invoke();
+                }
                 return;
         }
 
@@ -129,7 +140,7 @@ public sealed class OverlayForm : Form
             | NativeMethods.SWP_NOOWNERZORDER);
     }
 
-    public void RenderOverlay(string text, OverlaySettings settings, bool forceRedraw = false)
+    public void RenderOverlay(string text, OverlaySettings settings, bool forceRedraw = false, Screen? targetScreen = null)
     {
         if (!IsHandleCreated)
         {
@@ -147,12 +158,12 @@ public sealed class OverlayForm : Form
             return;
         }
 
-        Screen primary = Screen.PrimaryScreen ?? Screen.AllScreens[0];
+        Screen primary = targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
         Rectangle screenBounds = primary.Bounds;
         Rectangle workArea = primary.WorkingArea;
 
         Color textColor = settings.ResolveTextColor();
-        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{screenBounds.Width}x{screenBounds.Height}";
+        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}";
 
         if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
         {
@@ -161,7 +172,7 @@ public sealed class OverlayForm : Form
 
         _lastRenderedKey = renderKey;
 
-        using Bitmap bmp = CreateTextBitmap(text, textColor, settings);
+        using Bitmap bmp = CreateTextBitmap(text, textColor, settings, _cachedDpiY);
         Point targetPos = ComputeCornerPosition(bmp.Size, settings.Corner, settings.MarginPx, screenBounds, workArea);
 
         if (!Visible)
@@ -173,7 +184,7 @@ public sealed class OverlayForm : Form
         EnsureTopMost();
     }
 
-    private static Bitmap CreateTextBitmap(string text, Color textColor, OverlaySettings settings)
+    private static Bitmap CreateTextBitmap(string text, Color textColor, OverlaySettings settings, float dpiY)
     {
         string[] lines = text.Split('\n');
         bool rightAlign = settings.Corner is OverlayCorner.TopRight or OverlayCorner.BottomRight;
@@ -187,14 +198,6 @@ public sealed class OverlayForm : Form
 
         const float padding = 6f;
         const float lineGap = 3f;
-
-        // Measure DPI & glyph dimensions via GraphicsPath for pixel-exact bounds
-        float dpiY;
-        using (var tmpBmp = new Bitmap(1, 1, PixelFormat.Format32bppPArgb))
-        using (var tmpG = Graphics.FromImage(tmpBmp))
-        {
-            dpiY = tmpG.DpiY;
-        }
 
         float emSizePx = settings.FontSizePt * dpiY / 72f;
         float lineHeightPx = emSizePx * (family.GetLineSpacing(style) / (float)family.GetEmHeight(style));

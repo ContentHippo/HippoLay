@@ -153,6 +153,8 @@ internal static class NativeMethods
 
     // Process access flags
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const uint PROCESS_QUERY_INFORMATION = 0x0400;
+    public const uint PROCESS_SET_QUOTA = 0x0100;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect
@@ -168,6 +170,21 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EmptyWorkingSet(IntPtr hProcess);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -264,6 +281,78 @@ internal static class SpotifyAudioMixer
 {
     private static readonly Guid ClsidMmDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     private static readonly Guid IidIAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+    private static readonly Guid IidIAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
+
+    public static bool TryGetMasterVolume(out float volume01, out bool isMuted)
+    {
+        float vol = 1f;
+        bool muted = false;
+        try
+        {
+            bool ok = WithEndpointVolume(ep =>
+            {
+                if (ep.GetMasterVolumeLevelScalar(out float v) == 0 && ep.GetMute(out bool m) == 0)
+                {
+                    vol = v;
+                    muted = m;
+                    return true;
+                }
+                return false;
+            });
+            volume01 = vol;
+            isMuted = muted;
+            return ok;
+        }
+        catch
+        {
+            volume01 = 1f;
+            isMuted = false;
+            return false;
+        }
+    }
+
+    public static bool SetMasterVolume(float volume01)
+    {
+        try
+        {
+            Guid ctx = Guid.Empty;
+            float v = Math.Clamp(volume01, 0f, 1f);
+            return WithEndpointVolume(ep => ep.SetMasterVolumeLevelScalar(v, ref ctx) == 0);
+        }
+        catch { return false; }
+    }
+
+    public static bool ToggleMasterMute()
+    {
+        if (!TryGetMasterVolume(out _, out bool muted)) return false;
+        try
+        {
+            Guid ctx = Guid.Empty;
+            return WithEndpointVolume(ep => ep.SetMute(!muted, ref ctx) == 0);
+        }
+        catch { return false; }
+    }
+
+    private static bool WithEndpointVolume(Func<IAudioEndpointVolume, bool> fn)
+    {
+        Type? enumType = Type.GetTypeFromCLSID(ClsidMmDeviceEnumerator);
+        if (enumType is null) return false;
+        object? enumObj = Activator.CreateInstance(enumType);
+        if (enumObj is not IMMDeviceEnumerator enumerator) return false;
+        try
+        {
+            if (enumerator.GetDefaultAudioEndpoint(0, 1, out IMMDevice device) != 0 || device is null) return false;
+            try
+            {
+                Guid iid = IidIAudioEndpointVolume;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out object epObj) != 0 || epObj is not IAudioEndpointVolume ep) return false;
+                try { return fn(ep); }
+                finally { Marshal.ReleaseComObject(ep); }
+            }
+            finally { Marshal.ReleaseComObject(device); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
 
     public static bool TryGetVolume(out float volume01, out bool isMuted)
     {
@@ -502,6 +591,24 @@ internal static class SpotifyAudioMixer
         int SetMasterVolume(float fLevel, ref Guid EventContext);
         int GetMasterVolume(out float pfLevel);
         int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid EventContext);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume
+    {
+        int RegisterControlChangeNotify(IntPtr pNotify);
+        int UnregisterControlChangeNotify(IntPtr pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+        int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+        int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+        int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+        int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
         int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
     }
 }

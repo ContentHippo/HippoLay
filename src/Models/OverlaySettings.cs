@@ -89,11 +89,14 @@ public sealed class OverlaySettings
     public bool ShowPing { get; set; } = false;
     public bool ShowClockInOverlay { get; set; } = false;
     public bool ShowFrameTimeInOverlay { get; set; } = false;
+    public bool ShowOnePctLowInOverlay { get; set; } = false;
     public bool ShowNetworkInOverlay { get; set; } = false;
     public bool OverlayPillBackground { get; set; } = false;
     public bool OverlayTextOutline { get; set; } = true;
     public bool UseFahrenheit { get; set; } = false;
     public int FpsTargetCap { get; set; } = 144;
+    public bool SmoothAnimationsEnabled { get; set; } = true;
+    public bool AudioFeedbackEnabled { get; set; } = true;
 
     public string FontFamily { get; set; } = "Consolas";
     public float FontSizePt { get; set; } = 10.5f;
@@ -202,7 +205,30 @@ public sealed class OverlaySettings
         "SearchHost.exe",
         "Taskmgr.exe",
         "Code.exe",
-        "devenv.exe"
+        "devenv.exe",
+        "Spotify.exe",
+        "vlc.exe",
+        "WindowsTerminal.exe",
+        "wt.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "cmd.exe",
+        "wallpaper32.exe",
+        "wallpaper64.exe",
+        "webwallpaper32.exe",
+        "opera_gx.exe",
+        "vivaldi.exe",
+        "arc.exe",
+        "zen.exe",
+        "Slack.exe",
+        "Teams.exe",
+        "ms-teams.exe",
+        "Zoom.exe",
+        "Notepad.exe",
+        "notepad++.exe",
+        "WINWORD.EXE",
+        "EXCEL.EXE",
+        "POWERPNT.EXE"
     ];
 
     public Color ResolveTextColor() => ColorTheme switch

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -28,11 +28,15 @@ public sealed class DashboardForm : Form
     private OverlaySettings _settings = new();
 
     private float _smoothedFps;
+    private float _smoothedGpuTemp;
     private float _smoothedGpuLoad;
     private float _smoothedCpuLoad;
     private float _targetFps;
+    private float _targetGpuTemp;
     private float _targetGpuLoad;
     private float _targetCpuLoad;
+    private float _vinylAngle;
+    private float _shimmerPhase;
     private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 33 };
 
     private int _minFps = int.MaxValue;
@@ -43,17 +47,26 @@ public sealed class DashboardForm : Form
 
     private int _targetScreenIndex;
     private bool _settingsOpen;
-    private int _settingsSection; // 0=Appearance, 1=Widgets, 2=In-Game HUD, 3=Performance
+    private int _settingsSection; // 0=Appearance, 1=Widgets, 2=In-Game HUD, 3=Game & Perf, 4=Updates
     private bool _themeDropdownOpen;
+    private int _settingsScroll;
+    private int _settingsMaxScroll;
+    private Rectangle _settingsBodyRect;
     private Point _mousePos = new(-1, -1);
     private float _uiScale = 1f;
 
     private long _lastSpotifyPollMs = -5000;
     private long _copiedFlashUntilMs;
+    private long _shotFlashUntilMs;
+    private long _ramCleanedUntilMs;
+    private int _ramFreedMb;
     private string _spotifyTrack = "Spotify Idle";
     private bool _spotifyRunning;
     private float _spotifyVolume = 1f;
     private bool _spotifyMuted;
+    private float _sysVolume = 1f;
+    private bool _sysMuted;
+    private Rectangle _sysVolRect;
     private bool _draggingSpotifyVolume;
     private Rectangle _spotifyVolTrackRect;
 
@@ -78,7 +91,14 @@ public sealed class DashboardForm : Form
     public event Action? SettingsChanged;
     public event Action? AddCustomGameRequested;
     public event Action? CheckForUpdatesRequested;
+    public event Action? CaptureScreenshotRequested;
     public event Action? ExitRequested;
+
+    public void NotifyScreenshotSaved()
+    {
+        _shotFlashUntilMs = Environment.TickCount64 + 1800;
+        if (Visible) Invalidate();
+    }
 
     public DashboardForm()
     {
@@ -285,10 +305,23 @@ public sealed class DashboardForm : Form
         }
 
         _targetFps = rawFps;
+        _targetGpuTemp = metrics.GpuTempC ?? 0f;
         _targetGpuLoad = rawGpu;
         _targetCpuLoad = rawCpu;
 
-        if (_smoothedFps <= 0.1f && rawFps > 0.1f) _smoothedFps = rawFps;
+        if (!_settings.SmoothAnimationsEnabled)
+        {
+            _smoothedFps = _targetFps;
+            _smoothedGpuTemp = _targetGpuTemp;
+            _smoothedGpuLoad = _targetGpuLoad;
+            _smoothedCpuLoad = _targetCpuLoad;
+            _vinylAngle = 0f;
+            if (_animTimer.Enabled) _animTimer.Stop();
+        }
+        else if (_smoothedFps <= 0.1f && rawFps > 0.1f)
+        {
+            _smoothedFps = rawFps;
+        }
 
         PushHistory(_fpsHistory, rawFps);
         PushHistory(_gpuHistory, rawGpu);
@@ -296,14 +329,20 @@ public sealed class DashboardForm : Form
 
         if (Visible && WindowState != FormWindowState.Minimized)
         {
-            if (!_animTimer.Enabled) _animTimer.Start();
+            if (_settings.SmoothAnimationsEnabled && !_animTimer.Enabled) _animTimer.Start();
             Invalidate();
         }
     }
 
+    private bool IsSpotifyActivelyPlaying() =>
+        _spotifyRunning && !_spotifyMuted &&
+        !string.IsNullOrWhiteSpace(_spotifyTrack) &&
+        !_spotifyTrack.Equals("Paused", StringComparison.OrdinalIgnoreCase) &&
+        !_spotifyTrack.Contains("Spotify Not Running", StringComparison.OrdinalIgnoreCase);
+
     private void StepAnimations()
     {
-        if (!Visible || WindowState == FormWindowState.Minimized)
+        if (!Visible || WindowState == FormWindowState.Minimized || !_settings.SmoothAnimationsEnabled)
         {
             _animTimer.Stop();
             return;
@@ -311,16 +350,32 @@ public sealed class DashboardForm : Form
 
         const float ease = 0.28f;
         _smoothedFps += (_targetFps - _smoothedFps) * ease;
+        _smoothedGpuTemp += (_targetGpuTemp - _smoothedGpuTemp) * ease;
         _smoothedGpuLoad += (_targetGpuLoad - _smoothedGpuLoad) * ease;
         _smoothedCpuLoad += (_targetCpuLoad - _smoothedCpuLoad) * ease;
 
+        bool spinVinyl = !_settingsOpen && _settings.WidgetSpotifyEnabled && IsSpotifyActivelyPlaying();
+        if (spinVinyl)
+        {
+            _vinylAngle = (_vinylAngle + 2.2f) % 360f;
+        }
+
+        if (_isUpdating)
+        {
+            _shimmerPhase = (_shimmerPhase + 0.045f) % 1.4f;
+        }
+
         bool settled = MathF.Abs(_targetFps - _smoothedFps) < 0.25f
+                    && MathF.Abs(_targetGpuTemp - _smoothedGpuTemp) < 0.25f
                     && MathF.Abs(_targetGpuLoad - _smoothedGpuLoad) < 0.25f
-                    && MathF.Abs(_targetCpuLoad - _smoothedCpuLoad) < 0.25f;
+                    && MathF.Abs(_targetCpuLoad - _smoothedCpuLoad) < 0.25f
+                    && !spinVinyl
+                    && !_isUpdating;
 
         if (settled)
         {
             _smoothedFps = _targetFps;
+            _smoothedGpuTemp = _targetGpuTemp;
             _smoothedGpuLoad = _targetGpuLoad;
             _smoothedCpuLoad = _targetCpuLoad;
             _animTimer.Stop();
@@ -382,10 +437,39 @@ public sealed class DashboardForm : Form
         }
 
         bool overInteractive = (_spotifyVolTrackRect.Contains(e.Location) && !_settingsOpen) ||
+                               (_sysVolRect.Contains(e.Location) && !_settingsOpen) ||
                                _clickTargets.Any(t => t.Bounds.Contains(e.Location));
 
         Cursor = overInteractive ? Cursors.Hand : Cursors.Default;
         Invalidate();
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (_settingsOpen && _settingsBodyRect.Contains(e.Location) && _settingsMaxScroll > 0)
+        {
+            _settingsScroll = Math.Clamp(_settingsScroll - Math.Sign(e.Delta) * 38, 0, _settingsMaxScroll);
+            Invalidate();
+            return;
+        }
+
+        if (!_settingsOpen && _spotifyVolTrackRect.Contains(e.Location))
+        {
+            _spotifyVolume = Math.Clamp(_spotifyVolume + Math.Sign(e.Delta) * 0.05f, 0f, 1f);
+            _spotifyMuted = false;
+            SpotifyAudioMixer.SetVolume(_spotifyVolume);
+            Invalidate();
+            return;
+        }
+
+        if (!_settingsOpen && _sysVolRect.Contains(e.Location))
+        {
+            _sysVolume = Math.Clamp(_sysVolume + Math.Sign(e.Delta) * 0.04f, 0f, 1f);
+            _sysMuted = false;
+            SpotifyAudioMixer.SetMasterVolume(_sysVolume);
+            Invalidate();
+        }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -457,6 +541,8 @@ public sealed class DashboardForm : Form
     {
         _clickTargets.Clear();
         _spotifyVolTrackRect = Rectangle.Empty;
+        _sysVolRect = Rectangle.Empty;
+        _settingsBodyRect = Rectangle.Empty;
 
         Rectangle bounds = ClientRectangle;
         if (bounds.Width < 280 || bounds.Height < 280) return;
@@ -519,6 +605,10 @@ public sealed class DashboardForm : Form
     private Brush TextMainBrush => _settings.IsDayMode ? _dayTextBrush : Brushes.White;
     private Color TextMutedColor => _settings.IsDayMode ? Color.FromArgb(255, 71, 85, 105) : Color.FromArgb(145, 160, 180);
     private Color CardBorderColor => _settings.IsDayMode ? Color.FromArgb(255, 203, 213, 225) : Color.FromArgb(255, 32, 38, 50);
+    private Color GlassSurface(int darkAlpha, int lightAlpha = 0) =>
+        _settings.IsDayMode
+            ? Color.FromArgb(lightAlpha > 0 ? lightAlpha : darkAlpha, 15, 23, 42)
+            : Color.FromArgb(darkAlpha, 255, 255, 255);
     private static readonly SolidBrush _dayTextBrush = new(Color.FromArgb(255, 15, 23, 42));
 
     private void EnsureBackgroundCache(Size size, DashboardPalette palette)
@@ -793,7 +883,7 @@ public sealed class DashboardForm : Form
         if (bounds.Width >= 560)
         {
             string ver = $"v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}";
-            string tag = _metrics.IsGameDetected ? $"{ver}  \u25CF  GAME ACTIVE" : $"{ver}  \u00B7  DASHBOARD";
+            string tag = _metrics.IsGameDetected ? $"{ver}  \u25CF  GAME ACTIVE" : $"{ver}  \u00B7  DASHBOARD";
             using var tagBrush = new SolidBrush(_metrics.IsGameDetected ? palette.Primary : Color.FromArgb(145, 160, 180));
             float tagX = brandX + Px(82);
             g.DrawString(tag, subFont, tagBrush, tagX, 16, StringFormat.GenericTypographic);
@@ -821,10 +911,14 @@ public sealed class DashboardForm : Form
             DrawActionLink(g, resetRect, "Reset", palette.Secondary, false, ResetSessionStats);
 
             bool copied = Environment.TickCount64 < _copiedFlashUntilMs;
-            var copyRect = new Rectangle(resetRect.Left - 66, y, 62, h);
+            var copyRect = new Rectangle(resetRect.Left - 62, y, 58, h);
             DrawActionLink(g, copyRect, copied ? "Copied!" : "Copy", palette.Primary, copied, CopyTelemetrySnapshot);
 
-            var modeRect = new Rectangle(copyRect.Left - 54, y, 48, h);
+            bool shotSaved = Environment.TickCount64 < _shotFlashUntilMs;
+            var shotRect = new Rectangle(copyRect.Left - 58, y, 54, h);
+            DrawActionLink(g, shotRect, shotSaved ? "Saved!" : "Shot", palette.Secondary, shotSaved, () => CaptureScreenshotRequested?.Invoke());
+
+            var modeRect = new Rectangle(shotRect.Left - 52, y, 46, h);
             DrawActionLink(g, modeRect, _settings.IsDayMode ? "Day" : "Dark", palette.Secondary, _settings.IsDayMode, () =>
             {
                 _settings.IsDayMode = !_settings.IsDayMode;
@@ -838,8 +932,8 @@ public sealed class DashboardForm : Form
             Invalidate();
         });
 
-        DrawWindowGlyph(g, minRect, "min", Color.FromArgb(180, 192, 208), false, () => WindowState = FormWindowState.Minimized);
-        DrawWindowGlyph(g, maxRect, WindowState == FormWindowState.Maximized ? "restore" : "max", Color.FromArgb(180, 192, 208), false, () =>
+        DrawWindowGlyph(g, minRect, "min", TextMutedColor, false, () => WindowState = FormWindowState.Minimized);
+        DrawWindowGlyph(g, maxRect, WindowState == FormWindowState.Maximized ? "restore" : "max", TextMutedColor, false, () =>
         {
             WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
             Invalidate();
@@ -924,7 +1018,7 @@ public sealed class DashboardForm : Form
             using var path = CreateRoundedRect(rect, 10f);
             Color fill = isDanger
                 ? Color.FromArgb(40, 235, 68, 78)
-                : Color.FromArgb(active ? 32 : 16, 255, 255, 255);
+                : GlassSurface(active ? 32 : 16, active ? 22 : 10);
             using var bg = new SolidBrush(fill);
             g.FillPath(bg, path);
         }
@@ -1077,14 +1171,15 @@ public sealed class DashboardForm : Form
             int ringY = rect.Top + (rect.Height - ringSz) / 2 + 4;
             float ftRatio = _metrics.Fps is > 0 ? Math.Clamp(_metrics.Fps.Value / (float)Math.Max(60, _settings.FpsTargetCap), 0f, 1f) : 0f;
             DrawCircularRingGauge(g, new Rectangle(ringX, ringY, ringSz, ringSz), ftRatio, palette.Primary, palette.Secondary,
-                _metrics.Fps is > 0 ? $"{(1000.0 / _metrics.Fps.Value):0.0} ms" : "-- ms", "FRAME TIME");
+                _metrics.Fps is > 0 ? $"{(1000.0 / _metrics.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture)} ms" : "-- ms", "FRAME TIME");
         }
 
         // Right side: Reset + HUD badge + 1% Low / Min / Avg / Max + Sparkline
-        int graphX = Math.Max(textX + (rect.Width >= 480 ? (int)Px(220) : (int)Px(132)), rect.Left + (int)(rect.Width * 0.38));
+        int graphX = Math.Max(textX + (rect.Width >= 480 ? (int)Px(220) : (int)Px(124)), rect.Left + (int)(rect.Width * 0.38));
         int graphW = rect.Right - graphX - 18;
 
-        DrawHudPill(g, new Rectangle(rect.Right - 134, rect.Top + 12, 62, 22), _settings.ShowFps, palette.Primary, () =>
+        int hudLeft = rect.Right - 134;
+        DrawHudPill(g, new Rectangle(hudLeft, rect.Top + 12, 62, 22), _settings.ShowFps, palette.Primary, () =>
         {
             _settings.ShowFps = !_settings.ShowFps;
             ApplyThemeChange();
@@ -1092,7 +1187,7 @@ public sealed class DashboardForm : Form
         DrawActionLink(g, new Rectangle(rect.Right - 66, rect.Top + 12, 50, 22), "Reset", palette.Secondary, false, ResetFpsStats);
 
         int plotTop = rect.Top + 42;
-        if (_settings.WidgetFpsStatsEnabled && graphW >= 150)
+        if (_settings.WidgetFpsStatsEnabled && graphW >= 130)
         {
             string lowS = _onePctLowFps == 0 ? "--" : _onePctLowFps.ToString(CultureInfo.InvariantCulture);
             string minS = _minFps == int.MaxValue ? "--" : _minFps.ToString(CultureInfo.InvariantCulture);
@@ -1102,14 +1197,14 @@ public sealed class DashboardForm : Form
             string statsText = $"1% {lowS}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}";
             using var stFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var stSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            int topAvailW = (rect.Right - 144) - graphX;
+            int topAvailW = (hudLeft - 10) - graphX;
             if (topAvailW >= 220)
             {
                 g.DrawString(statsText, stFont, mutedBrush, new RectangleF(graphX, rect.Top + 15, topAvailW, 18), stSf);
             }
             else
             {
-                g.DrawString(statsText, stFont, mutedBrush, new RectangleF(graphX, rect.Top + 38, graphW, 18), stSf);
+                g.DrawString(statsText, stFont, mutedBrush, new RectangleF(graphX, rect.Top + 38, Math.Max(40, graphW), 18), stSf);
                 plotTop = rect.Top + 58;
             }
         }
@@ -1134,17 +1229,21 @@ public sealed class DashboardForm : Form
         });
 
         bool igpuNoTemp = _metrics.IsIntegratedGpu && !_metrics.GpuTempC.HasValue;
+        int gpuRightReserved = 24;
         if (rect.Width >= 250 && rect.Height >= 145 && !igpuNoTemp)
         {
             int gaugeSz = (int)Math.Clamp(rect.Height * 0.44f, 68f, 92f);
-            float tempFrac = _metrics.GpuTempC.HasValue ? Math.Clamp(_metrics.GpuTempC.Value / 100f, 0f, 1f) : 0f;
+            float dispTemp = _settings.SmoothAnimationsEnabled && _metrics.GpuTempC.HasValue ? _smoothedGpuTemp : (_metrics.GpuTempC ?? 0f);
+            float tempFrac = _metrics.GpuTempC.HasValue ? Math.Clamp(dispTemp / 100f, 0f, 1f) : 0f;
             Color gaugeCol = _metrics.GpuTempC.HasValue ? ResolveThermalColor(_metrics.GpuTempC.Value, palette.Primary) : palette.Primary;
             DrawThermalArcGauge(g, new Rectangle(rect.Right - gaugeSz - 16, rect.Top + 38, gaugeSz, gaugeSz),
                 tempFrac, gaugeCol, palette.Secondary, _metrics.GpuTempC.HasValue ? $"{Math.Round(_metrics.GpuTempC.Value):0}\u00B0" : "N/A", "TEMP");
+            gpuRightReserved = gaugeSz + 26;
         }
         else if (_sprGpu is not null && rect.Width >= 205 && rect.Height >= 115)
         {
             g.DrawImage(_sprGpu, rect.Right - 68, rect.Top + 38, 52, 52);
+            gpuRightReserved = 76;
         }
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1166,18 +1265,19 @@ public sealed class DashboardForm : Form
             ? TextMainColor
             : (_metrics.GpuTempC.HasValue ? ResolveThermalColor(_metrics.GpuTempC.Value, TextMainColor) : TextMutedColor);
 
+        int gpuMaxTextW = Math.Max(64, rect.Width - gpuRightReserved - 16);
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.24f, rect.Width * 0.16f), 20f, 38f);
         using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(heroCol);
         float heroY = rect.Top + Px(34);
-        g.DrawString(heroStr, valFont, valBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
+        g.DrawString(heroStr, valFont, valBrush, new RectangleF(rect.Left + 14, heroY, gpuMaxTextW, valFont.Height + 4), titleSf);
 
         float subY = heroY + valFont.Height + 2;
         string? gpuSub = igpuNoTemp ? "SHARED THERMAL" : _metrics.GpuName;
-        if (!string.IsNullOrWhiteSpace(gpuSub) && subY + Px(14) <= rect.Bottom - 32)
+        if (!string.IsNullOrWhiteSpace(gpuSub) && subY + Px(14) <= rect.Bottom - 36)
         {
             using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-            g.DrawString(gpuSub, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
+            g.DrawString(gpuSub, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, gpuMaxTextW, Px(16)), titleSf);
         }
 
         DrawMetricLoadBar(g, rect, "UTILIZATION", _metrics.GpuUsagePct, _smoothedGpuLoad, palette.Primary);
@@ -1191,16 +1291,19 @@ public sealed class DashboardForm : Form
             ApplyThemeChange();
         });
 
+        int cpuRightReserved = 24;
         if (rect.Width >= 250 && rect.Height >= 145)
         {
             int gaugeSz = (int)Math.Clamp(rect.Height * 0.42f, 64f, 86f);
             float loadFrac = Math.Clamp(_smoothedCpuLoad / 100f, 0f, 1f);
             DrawCircularRingGauge(g, new Rectangle(rect.Right - gaugeSz - 16, rect.Top + 38, gaugeSz, gaugeSz),
                 loadFrac, palette.Secondary, palette.Primary, $"{Math.Round(_smoothedCpuLoad):0}%", "LOAD");
+            cpuRightReserved = gaugeSz + 26;
         }
         else if (_sprCpu is not null && rect.Width >= 205 && rect.Height >= 115)
         {
             g.DrawImage(_sprCpu, rect.Right - 68, rect.Top + 38, 52, 52);
+            cpuRightReserved = 76;
         }
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1217,31 +1320,32 @@ public sealed class DashboardForm : Form
         string heroStr = FormatTempDashboard(_metrics.CpuTempC);
         Color heroCol = _metrics.CpuTempC.HasValue ? ResolveThermalColor(_metrics.CpuTempC.Value, TextMainColor) : TextMutedColor;
 
+        int cpuMaxTextW = Math.Max(64, rect.Width - cpuRightReserved - 16);
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.24f, rect.Width * 0.16f), 20f, 38f);
         using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(heroCol);
         float heroY = rect.Top + Px(34);
-        g.DrawString(heroStr, valFont, valBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
+        g.DrawString(heroStr, valFont, valBrush, new RectangleF(rect.Left + 14, heroY, cpuMaxTextW, valFont.Height + 4), titleSf);
 
         float subY = heroY + valFont.Height + 2;
-        if (!_metrics.CpuTempC.HasValue && _settings.SafeAntiCheatMode && subY + Px(22) <= rect.Bottom - 32)
+        if (!_metrics.CpuTempC.HasValue && _settings.SafeAntiCheatMode && subY + Px(22) <= rect.Bottom - 36)
         {
-            DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, (int)Px(134), (int)Px(22)), "Safe Mode (Enable)", palette.Secondary, true, () =>
+            DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, Math.Min(cpuMaxTextW, (int)Px(134)), (int)Px(22)), "Safe Mode (Enable)", palette.Secondary, true, () =>
             {
                 _settings.SafeAntiCheatMode = false;
                 ApplyThemeChange();
             });
         }
-        else if (!_metrics.CpuTempC.HasValue && !_settings.SafeAntiCheatMode && !Program.IsRunningAsAdministrator() && subY + Px(22) <= rect.Bottom - 32)
+        else if (!_metrics.CpuTempC.HasValue && !_settings.SafeAntiCheatMode && !Program.IsRunningAsAdministrator() && subY + Px(22) <= rect.Bottom - 36)
         {
-            DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, (int)Px(112), (int)Px(22)), "Enable Temps", palette.Secondary, true, Program.EnableOneTimeElevatedSensors);
+            DrawActionLink(g, new Rectangle(rect.Left + 14, (int)subY, Math.Min(cpuMaxTextW, (int)Px(112)), (int)Px(22)), "Enable Temps", palette.Secondary, true, Program.EnableOneTimeElevatedSensors);
         }
-        else if (!string.IsNullOrWhiteSpace(_metrics.CpuName) && subY + Px(14) <= rect.Bottom - 32)
+        else if (!string.IsNullOrWhiteSpace(_metrics.CpuName) && subY + Px(14) <= rect.Bottom - 36)
         {
             using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var muted = new SolidBrush(TextMutedColor);
-            string cpuSub = _metrics.CpuTempC.HasValue ? _metrics.CpuName : $"{_metrics.CpuName} · No Sensor";
-            g.DrawString(cpuSub, subFont, muted, new RectangleF(rect.Left + 16, subY, Math.Max(60, rect.Width - 88), Px(16)), titleSf);
+            string cpuSub = _metrics.CpuTempC.HasValue ? _metrics.CpuName : $"{_metrics.CpuName} \u00B7 No Sensor";
+            g.DrawString(cpuSub, subFont, muted, new RectangleF(rect.Left + 16, subY, cpuMaxTextW, Px(16)), titleSf);
         }
 
         DrawMetricLoadBar(g, rect, "LOAD", _metrics.CpuUsagePct, _smoothedCpuLoad, palette.Secondary);
@@ -1256,9 +1360,11 @@ public sealed class DashboardForm : Form
             ApplyThemeChange();
         });
 
+        int ramIconW = 24;
         if (_sprRam is not null && rect.Width >= 205 && rect.Height >= 115)
         {
             g.DrawImage(_sprRam, rect.Right - 68, rect.Top + 38, 52, 52);
+            ramIconW = 76;
         }
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1266,20 +1372,33 @@ public sealed class DashboardForm : Form
         using var mutedBrush = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var titleSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
-        g.DrawString("MEMORY (RAM)", lblFont, accentBrush, new RectangleF(rect.Left + 16, rect.Top + 14, Math.Max(60, rect.Width - 96), 18), titleSf);
+        bool showCleanPill = rect.Width >= 245;
+        g.DrawString("MEMORY (RAM)", lblFont, accentBrush, new RectangleF(rect.Left + 16, rect.Top + 14, Math.Max(60, rect.Width - (showCleanPill ? 148 : 96)), 18), titleSf);
+        if (showCleanPill)
+        {
+            bool cleaned = Environment.TickCount64 < _ramCleanedUntilMs;
+            DrawActionLink(g, new Rectangle(rect.Right - 134, rect.Top + 11, 54, 20), cleaned ? $"+{_ramFreedMb}M" : "Clean", palette.Secondary, cleaned, () =>
+            {
+                _ramFreedMb = Services.SystemQolService.CleanStandbyMemory();
+                _ramCleanedUntilMs = Environment.TickCount64 + 2200;
+                Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+                Invalidate();
+            });
+        }
         DrawHudPill(g, new Rectangle(rect.Right - 74, rect.Top + 11, 60, 20), _settings.ShowRam, palette.Primary, () =>
         {
             _settings.ShowRam = !_settings.ShowRam;
             ApplyThemeChange();
         });
 
+        int ramMaxW = Math.Max(64, rect.Width - ramIconW - 16);
         string ramGb = _metrics.RamUsedGb.HasValue
             ? $"{_metrics.RamUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)} GB"
             : "N/A";
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.22f, rect.Width * 0.15f), 17f, rect.Height < 120 ? 22f : 36f);
         using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         float heroY = rect.Top + (rect.Height < 120 ? Px(28) : Px(34));
-        g.DrawString(ramGb, valFont, TextMainBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
+        g.DrawString(ramGb, valFont, TextMainBrush, new RectangleF(rect.Left + 14, heroY, ramMaxW, valFont.Height + 4), titleSf);
 
         if (_metrics.RamTotalGb.HasValue)
         {
@@ -1289,11 +1408,15 @@ public sealed class DashboardForm : Form
             if (rect.Height < 120)
             {
                 SizeF valSz = g.MeasureString(ramGb, valFont, 300, StringFormat.GenericTypographic);
-                g.DrawString(subStr, subFont, mutedBrush, rect.Left + 22 + valSz.Width, heroY + (valFont.Height - subFont.Height) * 0.65f, StringFormat.GenericTypographic);
+                float inlineX = rect.Left + 22 + valSz.Width;
+                if (rect.Right - ramIconW - inlineX > 45)
+                {
+                    g.DrawString(subStr, subFont, mutedBrush, new RectangleF(inlineX, heroY + (valFont.Height - subFont.Height) * 0.65f, rect.Right - ramIconW - inlineX, subFont.Height + 2), titleSf);
+                }
             }
             else if (subY + Px(14) <= rect.Bottom - 38)
             {
-                g.DrawString(subStr, subFont, mutedBrush, rect.Left + 16, subY, StringFormat.GenericTypographic);
+                g.DrawString(subStr, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, ramMaxW, Px(16)), titleSf);
             }
         }
 
@@ -1424,7 +1547,7 @@ public sealed class DashboardForm : Form
         int trackY = rect.Bottom - trackH - (compact ? 4 : 7);
         int trackW = rect.Width - pad * 2;
         using var track = CreateRoundedRect(new RectangleF(rect.Left + pad, trackY, trackW, trackH), trackH / 2f);
-        using var trackBrush = new SolidBrush(Color.FromArgb(30, 40, 56));
+        using var trackBrush = new SolidBrush(_settings.IsDayMode ? Color.FromArgb(203, 213, 225) : Color.FromArgb(30, 40, 56));
         g.FillPath(trackBrush, track);
 
         int fillW = (int)(trackW * Math.Clamp(_updatePercent / 100.0, 0.0, 1.0));
@@ -1433,6 +1556,15 @@ public sealed class DashboardForm : Form
             using var fill = CreateRoundedRect(new RectangleF(rect.Left + pad, trackY, fillW, trackH), trackH / 2f);
             using var grad = new LinearGradientBrush(new Rectangle(rect.Left + pad, trackY, Math.Max(8, fillW), trackH), palette.Secondary, palette.Primary, LinearGradientMode.Horizontal);
             g.FillPath(grad, fill);
+            if (_settings.SmoothAnimationsEnabled)
+            {
+                int shimX = rect.Left + pad + (int)(fillW * _shimmerPhase) - 20;
+                using var prevClip = g.Clip;
+                g.SetClip(fill);
+                using var shim = new SolidBrush(Color.FromArgb(95, 255, 255, 255));
+                g.FillRectangle(shim, shimX, trackY, 24, trackH);
+                g.Clip = prevClip;
+            }
         }
 
         using var font = new Font("Arial", compact ? 10.5f : 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1513,26 +1645,53 @@ public sealed class DashboardForm : Form
         int contentX = rect.Left + (showArt ? 78 : 16);
         if (showArt)
         {
-            g.DrawImage(_sprVinyl!, rect.Left + 14, rect.Top + (rect.Height - 54) / 2, 54, 54);
+            float vCx = rect.Left + 14 + 27f;
+            float vCy = rect.Top + (rect.Height - 54) / 2f + 27f;
+            var st = g.Save();
+            g.TranslateTransform(vCx, vCy);
+            if (_settings.SmoothAnimationsEnabled && _vinylAngle != 0f)
+            {
+                g.RotateTransform(_vinylAngle);
+            }
+            g.DrawImage(_sprVinyl!, -27f, -27f, 54f, 54f);
+            g.Restore(st);
         }
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var trackFont = new Font("Arial", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var volFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var greenBrush = new SolidBrush(spotifyGreen);
-        using var mutedBrush = new SolidBrush(Color.FromArgb(145, 160, 180));
+        using var mutedBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
         string displayTrack = _spotifyRunning ? _spotifyTrack : "Open Spotify to play";
-        int pickW = (int)Px(84);
+        int pickW = (int)Px(78);
+        int sysW = rect.Width >= 340 ? (int)Px(68) : 0;
         int pickH = (int)Px(24);
         var pickRect = new Rectangle(rect.Right - pickW - 10, rect.Top + 8, pickW, pickH);
         DrawActionLink(g, pickRect, "Pick Song", spotifyGreen, false, OpenSpotifySongPicker);
 
+        int titleRightLimit = pickRect.Left - 8;
+        if (sysW > 0)
+        {
+            _sysVolRect = new Rectangle(pickRect.Left - sysW - 6, rect.Top + 8, sysW, pickH);
+            string sysTxt = _sysMuted ? "Sys Mute" : $"Sys {(int)Math.Round(_sysVolume * 100)}%";
+            DrawActionLink(g, _sysVolRect, sysTxt, _sysMuted ? Color.FromArgb(240, 88, 96) : palette.Secondary, _sysMuted, () =>
+            {
+                if (SpotifyAudioMixer.ToggleMasterMute())
+                {
+                    _sysMuted = !_sysMuted;
+                    Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+                    Invalidate();
+                }
+            });
+            titleRightLimit = _sysVolRect.Left - 8;
+        }
+
         g.DrawString("SPOTIFY", lblFont, greenBrush, contentX, rect.Top + 10, StringFormat.GenericTypographic);
         float songY = rect.Top + 12 + Px(16);
         g.DrawString(displayTrack, trackFont, _spotifyRunning ? TextMainBrush : mutedBrush,
-            new RectangleF(contentX, songY, Math.Max(60, pickRect.Left - contentX - 8), Math.Max(Px(24), trackFont.Height + 4)), sf);
+            new RectangleF(contentX, songY, Math.Max(60, titleRightLimit - contentX), Math.Max(Px(24), trackFont.Height + 4)), sf);
 
         int btnY = rect.Bottom - 29;
         int btnW = 28;
@@ -1556,7 +1715,7 @@ public sealed class DashboardForm : Form
 
             _spotifyVolTrackRect = new Rectangle(trackX - 4, btnY, trackW + 8, btnH);
             using var trackPath = CreateRoundedRect(new RectangleF(trackX, trackY, trackW, 6), 3f);
-            using var trackBg = new SolidBrush(Color.FromArgb(32, 40, 54));
+            using var trackBg = new SolidBrush(_settings.IsDayMode ? Color.FromArgb(203, 213, 225) : Color.FromArgb(32, 40, 54));
             g.FillPath(trackBg, trackPath);
 
             float effVol = _spotifyMuted ? 0f : _spotifyVolume;
@@ -1602,7 +1761,7 @@ public sealed class DashboardForm : Form
 
         if (rect.Height >= 76)
         {
-            g.DrawString(_metrics.IsGameDetected ? "\u25CF GAME DETECTED" : "\u25CB STANDBY", subFont, acc, rect.Left + 16, rect.Bottom - 24);
+            g.DrawString(_metrics.IsGameDetected ? "\u25CF GAME DETECTED" : "\u25CB STANDBY", subFont, acc, rect.Left + 16, rect.Bottom - 24);
         }
     }
 
@@ -1631,17 +1790,25 @@ public sealed class DashboardForm : Form
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var valFont = new Font("Arial", Math.Clamp(rect.Height * 0.17f, Px(13f), Px(22f)), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var muted = new SolidBrush(Color.FromArgb(145, 160, 180));
+        using var muted = new SolidBrush(TextMutedColor);
         using var acc = new SolidBrush(palette.Secondary);
 
         g.DrawString("NETWORK", lblFont, muted, rect.Left + 16, rect.Top + 12, StringFormat.GenericTypographic);
         string dn = _metrics.NetDownMbps.HasValue ? _metrics.NetDownMbps.Value.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
         string up = _metrics.NetUpMbps.HasValue ? _metrics.NetUpMbps.Value.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
-        float dnY = rect.Top + 14 + Px(18);
-        float upY = Math.Min(rect.Bottom - valFont.Height - 10, dnY + valFont.Height + 4);
-        g.DrawString($"\u2193 {dn} Mbps", valFont, acc, rect.Left + 16, dnY, StringFormat.GenericTypographic);
-        g.DrawString($"\u2191 {up} Mbps", valFont, TextMainBrush, rect.Left + 16, upY, StringFormat.GenericTypographic);
+        if (rect.Height < 96)
+        {
+            using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.085f, Px(11.5f), Px(15f)), FontStyle.Bold, GraphicsUnit.Pixel);
+            g.DrawString($"\u2193 {dn}  \u2191 {up} Mbps", valFont, acc, rect.Left + 16, rect.Bottom - valFont.Height - 12, StringFormat.GenericTypographic);
+        }
+        else
+        {
+            using var valFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.17f, rect.Width * 0.11f), Px(12f), Px(20f)), FontStyle.Bold, GraphicsUnit.Pixel);
+            float dnY = rect.Top + 14 + Px(18);
+            float upY = Math.Min(rect.Bottom - valFont.Height - 10, dnY + valFont.Height + 4);
+            g.DrawString($"\u2193 {dn} Mbps", valFont, acc, rect.Left + 16, dnY, StringFormat.GenericTypographic);
+            g.DrawString($"\u2191 {up} Mbps", valFont, TextMainBrush, rect.Left + 16, upY, StringFormat.GenericTypographic);
+        }
     }
 
     // =========================================================================
@@ -1705,7 +1872,7 @@ public sealed class DashboardForm : Form
         int colW = blockW / 3;
         DrawMinimalStatCell(g, new Rectangle(startX, statsY, colW, 64), gpuLabel, gpuVal, lblFont, valFont, accentBrush);
         DrawMinimalStatCell(g, new Rectangle(startX + colW, statsY, colW, 64), "CPU TEMP / LOAD", cpuVal, lblFont, valFont, secBrush);
-        DrawMinimalStatCell(g, new Rectangle(startX + colW * 2, statsY, blockW - colW * 2, 64), "MEMORY", ramVal, lblFont, valFont, Brushes.White);
+        DrawMinimalStatCell(g, new Rectangle(startX + colW * 2, statsY, blockW - colW * 2, 64), "MEMORY", ramVal, lblFont, valFont, TextMainBrush);
 
         if (_settings.WidgetSpotifyEnabled)
         {
@@ -1729,7 +1896,9 @@ public sealed class DashboardForm : Form
     private void DrawSidebarSettings(Graphics g, Rectangle area, DashboardPalette palette)
     {
         bool portrait = area.Width < 580;
-        string[] navItems = ["Theme", "Dashboard", "In-Game HUD", "Game & Perf", "Updates"];
+        string[] navItems = portrait
+            ? ["Theme", "Dash", "HUD", "Perf", "Updates"]
+            : ["Theme", "Dashboard", "In-Game HUD", "Game & Perf", "Updates"];
 
         Rectangle bodyRect;
         if (portrait)
@@ -1737,6 +1906,7 @@ public sealed class DashboardForm : Form
             DrawUnderlineTabs(g, new Rectangle(area.Left, area.Top, area.Width, 32), palette.Primary, navItems, _settingsSection, idx =>
             {
                 _settingsSection = idx;
+                _settingsScroll = 0;
                 _themeDropdownOpen = false;
                 Invalidate();
             });
@@ -1755,15 +1925,17 @@ public sealed class DashboardForm : Form
                     navItems[i], palette.Primary, _settingsSection == idx, () =>
                     {
                         _settingsSection = idx;
+                        _settingsScroll = 0;
                         _themeDropdownOpen = false;
                         Invalidate();
                     });
             }
 
             DrawSidebarNavItem(g, new Rectangle(railRect.Left + 8, railRect.Bottom - 40, railW - 16, 28),
-                "\u2190 Back to Dashboard", palette.Secondary, false, () =>
+                "\u2190 Dashboard", palette.Secondary, false, () =>
                 {
                     _settingsOpen = false;
+                    _settingsScroll = 0;
                     _themeDropdownOpen = false;
                     Invalidate();
                 });
@@ -1772,49 +1944,75 @@ public sealed class DashboardForm : Form
         }
 
         DrawCardSurface(g, bodyRect, palette.CardBg, Color.FromArgb(28, 34, 46));
+        _settingsBodyRect = bodyRect;
+        _settingsScroll = Math.Clamp(_settingsScroll, 0, Math.Max(0, _settingsMaxScroll));
+
         int maxContentW = Math.Min(880, bodyRect.Width - 44);
         int x = bodyRect.Left + (bodyRect.Width - maxContentW) / 2;
-        int y = bodyRect.Top + 22;
+        int startY = bodyRect.Top + 20;
+        int y = startY - _settingsScroll;
         int w = maxContentW;
 
-        switch (_settingsSection)
+        var clipRect = new Rectangle(bodyRect.Left + 2, bodyRect.Top + 4, bodyRect.Width - 4, bodyRect.Height - 8);
+        using Region oldClip = g.Clip.Clone();
+        g.SetClip(clipRect, CombineMode.Intersect);
+
+        int endY = _settingsSection switch
         {
-            case 0: DrawAppearanceSection(g, x, y, w, palette); break;
-            case 1: DrawWidgetsSection(g, x, y, w, palette); break;
-            case 2: DrawIngameSection(g, x, y, w, bodyRect.Bottom, palette); break;
-            case 3: DrawIntegrationsSection(g, x, y, w, palette); break;
-            case 4: DrawPerformanceSection(g, x, y, w, palette); break;
+            0 => DrawAppearanceSection(g, x, y, w, palette),
+            1 => DrawWidgetsSection(g, x, y, w, palette),
+            2 => DrawIngameSection(g, x, y, w, bodyRect.Bottom, palette),
+            3 => DrawIntegrationsSection(g, x, y, w, palette),
+            4 => DrawPerformanceSection(g, x, y, w, palette),
+            _ => y
+        };
+
+        g.Clip = oldClip;
+
+        int contentH = (endY - y);
+        _settingsMaxScroll = Math.Max(0, contentH - (bodyRect.Height - 28));
+        if (_settingsScroll > _settingsMaxScroll) _settingsScroll = _settingsMaxScroll;
+
+        if (_settingsMaxScroll > 0)
+        {
+            int trackH = Math.Max(40, bodyRect.Height - 24);
+            int thumbH = Math.Max(28, (int)(trackH * (bodyRect.Height / (float)(contentH + 28))));
+            int thumbY = bodyRect.Top + 12 + (int)((trackH - thumbH) * (_settingsScroll / (float)_settingsMaxScroll));
+            using var sbBg = new SolidBrush(GlassSurface(35, 32));
+            using var sbPath = CreateRoundedRect(new RectangleF(bodyRect.Right - 9, thumbY, 4, thumbH), 2f);
+            g.FillPath(sbBg, sbPath);
         }
     }
 
-    private void DrawIntegrationsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
+    private int DrawIntegrationsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
+        bool stacked = w < 580;
         DrawSectionTitle(g, x, y, "GAMEPLAY, CROSSHAIR & PERFORMANCE", palette.Primary);
         int rowStep = (int)Px(48);
         y += (int)Px(30);
 
-        DrawSettingRowHeader(g, x, y, w - 260, "Game Detection Mode", "When the in-game overlay appears");
-        DrawUnderlineTabs(g, new Rectangle(x + w - 250, y + 2, 250, 26), palette.Primary, ["Auto", "Strict", "Always"], (int)_settings.ActivationMode, idx =>
+        DrawSettingRowHeader(g, x, y, stacked ? w : w - 260, "Game Detection Mode", "Attaches strictly to games, never browsers/desktop");
+        DrawUnderlineTabs(g, new Rectangle(stacked ? x : x + w - 250, stacked ? y + (int)Px(34) : y + 2, 250, 26), palette.Primary, ["Auto", "Strict", "Always"], (int)_settings.ActivationMode, idx =>
         {
             _settings.ActivationMode = (OverlayActivationMode)idx;
             ApplyThemeChange();
         });
-        y += rowStep;
+        y += stacked ? (int)Px(68) : rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 260, "Sensor Refresh Rate", "Lower frequency reduces CPU usage");
+        DrawSettingRowHeader(g, x, y, stacked ? w : w - 260, "Sensor Refresh Rate", "Lower frequency reduces CPU usage");
         int perfIdx = _settings.RefreshIntervalMs <= 500 ? 0 : (_settings.RefreshIntervalMs <= 1000 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - 250, y + 2, 250, 26), palette.Secondary, ["0.5s Fast", "1.0s Bal", "2.0s Eco"], perfIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(stacked ? x : x + w - 250, stacked ? y + (int)Px(34) : y + 2, 250, 26), palette.Secondary, ["0.5s Fast", "1.0s Bal", "2.0s Eco"], perfIdx, idx =>
         {
             _settings.RefreshIntervalMs = idx switch { 0 => 500, 1 => 1000, _ => 2000 };
             ApplyThemeChange();
         });
-        y += rowStep;
+        y += stacked ? (int)Px(68) : rowStep;
 
         DrawSettingRowHeader(g, x, y, w - 144, "Custom Game Whitelist", "Add any .exe (e.g. Fortnite, Valorant)");
         DrawActionLink(g, new Rectangle(x + w - 130, y + 2, 130, 28), "+ Add Game (.exe)", palette.Primary, true, () => AddCustomGameRequested?.Invoke());
         y += rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Safe Anti-Cheat Mode (No Kernel Driver)", "Disables WinRing0 on next launch (uses Windows/NVSMI APIs only)", _settings.SafeAntiCheatMode, palette.Primary, () =>
+        DrawToggleListRow(g, x, y, w, "Safe Anti-Cheat Mode (No Kernel Driver)", "Disables kernel sensors on next launch (Windows/NVSMI APIs only)", _settings.SafeAntiCheatMode, palette.Primary, () =>
         {
             _settings.SafeAntiCheatMode = !_settings.SafeAntiCheatMode;
             ApplyThemeChange();
@@ -1842,28 +2040,32 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        int stW = (int)Px(176);
-        int szW = (int)Px(96);
-        int colW = (int)Px(84);
+        int stW = (int)Px(204);
+        int szW = (int)Px(76);
+        int colW = (int)Px(88);
         int totalChW = stW + szW + colW + 16;
-        DrawSettingRowHeader(g, x, y, w - totalChW - 14, "Crosshair Style, Size & Color", "Pick reticle shape, scale, and color");
-        DrawUnderlineTabs(g, new Rectangle(x + w - totalChW, y + 2, stW, 24), Color.FromArgb(_settings.CrosshairColorArgb),
+        bool chStack = w < totalChW + 160;
+        DrawSettingRowHeader(g, x, y, chStack ? w : w - totalChW - 14, "Crosshair Style, Size & Color", "Pick reticle shape, scale, and color");
+        int chCtrlY = chStack ? y + (int)Px(34) : y + 2;
+        int chRight = chStack ? x + Math.Min(w, totalChW) : x + w;
+        DrawUnderlineTabs(g, new Rectangle(chRight - totalChW, chCtrlY, stW, 24), Color.FromArgb(_settings.CrosshairColorArgb),
             ["Dot", "Cross", "Ring", "^"], (int)_settings.CrosshairStyle, idx =>
             {
                 _settings.CrosshairStyle = (CrosshairStyle)idx;
                 ApplyThemeChange();
             });
         int chSzIdx = _settings.CrosshairSizePx <= 8 ? 0 : (_settings.CrosshairSizePx <= 14 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - colW - szW - 8, y + 2, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(chRight - colW - szW - 8, chCtrlY, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
         {
             _settings.CrosshairSizePx = idx switch { 0 => 7, 1 => 12, _ => 18 };
             ApplyThemeChange();
         });
-        DrawColorOrbRow(g, new Rectangle(x + w - colW, y, colW, 28), "Color", Color.FromArgb(_settings.CrosshairColorArgb), c =>
+        DrawColorOrbRow(g, new Rectangle(chRight - colW, chCtrlY, colW, 28), "Color", Color.FromArgb(_settings.CrosshairColorArgb), c =>
         {
             _settings.CrosshairColorArgb = c.ToArgb();
             ApplyThemeChange();
         });
+        return y + (chStack ? (int)Px(68) : rowStep);
     }
 
     private void DrawSidebarNavItem(Graphics g, Rectangle rect, string label, Color accent, bool active, Action onClick)
@@ -1874,7 +2076,7 @@ public sealed class DashboardForm : Form
         if (active || hovered)
         {
             using var path = CreateRoundedRect(rect, 7f);
-            using var bg = new SolidBrush(Color.FromArgb(active ? 28 : 14, 255, 255, 255));
+            using var bg = new SolidBrush(GlassSurface(active ? 28 : 14, active ? 22 : 12));
             g.FillPath(bg, path);
         }
 
@@ -1890,9 +2092,9 @@ public sealed class DashboardForm : Form
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 12, rect.Top, rect.Width - 16, rect.Height), sf);
     }
 
-    private void DrawAppearanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
+    private int DrawAppearanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
-        DrawSectionTitle(g, x, y, "APPEARANCE & THEME", palette.Primary);
+        DrawSectionTitle(g, x, y, "APPEARANCE & AUDIO", palette.Primary);
         y += (int)Px(32);
 
         DrawSettingRowHeader(g, x, y, w - 180, "Appearance Mode", "Switch between Dark Mode and Day Mode");
@@ -1926,30 +2128,45 @@ public sealed class DashboardForm : Form
             _themeDropdownOpen = !_themeDropdownOpen;
             Invalidate();
         });
-        y += (int)Px(50);
+        y += (int)Px(48);
 
         DrawSettingRowHeader(g, x, y, w, "Custom Palette", "Click any color orb to customize");
-        y += (int)Px(38);
+        y += (int)Px(36);
 
         int swW = (w - 18) / 4;
         DrawColorOrbRow(g, new Rectangle(x, y, swW, 28), "Primary", Color.FromArgb(_settings.CustomPrimaryArgb), c => { _settings.CustomPrimaryArgb = c.ToArgb(); _settings.DashboardTheme = DashboardThemePreset.Custom; ApplyThemeChange(); });
         DrawColorOrbRow(g, new Rectangle(x + swW + 6, y, swW, 28), "Secondary", Color.FromArgb(_settings.CustomSecondaryArgb), c => { _settings.CustomSecondaryArgb = c.ToArgb(); _settings.DashboardTheme = DashboardThemePreset.Custom; ApplyThemeChange(); });
         DrawColorOrbRow(g, new Rectangle(x + (swW + 6) * 2, y, swW, 28), "Backdrop", Color.FromArgb(_settings.CustomBgArgb), c => { _settings.CustomBgArgb = c.ToArgb(); _settings.DashboardTheme = DashboardThemePreset.Custom; ApplyThemeChange(); });
         DrawColorOrbRow(g, new Rectangle(x + (swW + 6) * 3, y, swW, 28), "Card", Color.FromArgb(_settings.CustomCardArgb), c => { _settings.CustomCardArgb = c.ToArgb(); _settings.DashboardTheme = DashboardThemePreset.Custom; ApplyThemeChange(); });
-        y += (int)Px(46);
+        y += (int)Px(44);
+
+        DrawToggleListRow(g, x, y, w, "Smooth Gauge & Vinyl Animations", "Smoothly interpolates rings, arcs, LED bars, and Spotify vinyl (disable for instant zero-CPU snap)", _settings.SmoothAnimationsEnabled, palette.Primary, () =>
+        {
+            _settings.SmoothAnimationsEnabled = !_settings.SmoothAnimationsEnabled;
+            ApplyThemeChange();
+        });
+        y += (int)Px(48);
+
+        DrawToggleListRow(g, x, y, w, "Audio Cues & UI Sound Effects", "Plays subtle chimes on game hook, screenshot capture, thermal alerts, and clicks", _settings.AudioFeedbackEnabled, palette.Secondary, () =>
+        {
+            _settings.AudioFeedbackEnabled = !_settings.AudioFeedbackEnabled;
+            ApplyThemeChange();
+        });
+        y += (int)Px(48);
 
         DrawToggleListRow(g, x, y, w, "Always-On-Top (Pin Window)", "Keep HippoLay Dashboard above other windows", TopMost, palette.Primary, () =>
         {
             TopMost = !TopMost;
             Invalidate();
         });
-        y += (int)Px(50);
+        y += (int)Px(48);
 
         DrawToggleListRow(g, x, y, w, "Auto-Minimize on Game Launch", "Hides Dashboard while playing and restores when game exits", _settings.AutoMinimizeOnGame, palette.Secondary, () =>
         {
             _settings.AutoMinimizeOnGame = !_settings.AutoMinimizeOnGame;
             ApplyThemeChange();
         });
+        y += (int)Px(50);
 
         if (_themeDropdownOpen)
         {
@@ -1960,32 +2177,34 @@ public sealed class DashboardForm : Form
                 ApplyThemeChange();
             });
         }
+        return y;
     }
 
-    private void DrawWidgetsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
+    private int DrawWidgetsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
         DrawSectionTitle(g, x, y, "CUSTOMIZE DASHBOARD", palette.Primary);
-        int rowStep = (int)Px(50);
+        int rowStep = (int)Px(48);
         y += (int)Px(32);
 
-        DrawSettingRowHeader(g, x, y, w - 270, "Main Telemetry Cards", "Choose which hardware cards appear on Dashboard");
-        DrawMiniSwitchGroup(g, x + w, y + 2,
+        bool mStack = w < 560;
+        DrawSettingRowHeader(g, x, y, mStack ? w : w - 270, "Main Telemetry Cards", "Choose which hardware cards appear on Dashboard");
+        DrawMiniSwitchGroup(g, mStack ? x + Math.Min(w, 260) : x + w, mStack ? y + (int)Px(34) : y + 2,
         [
             ("FPS", _settings.DashboardShowFpsCard, palette.Primary, () => { _settings.DashboardShowFpsCard = !_settings.DashboardShowFpsCard; ApplyThemeChange(); }),
             ("GPU", _settings.DashboardShowGpuCard, palette.Primary, () => { _settings.DashboardShowGpuCard = !_settings.DashboardShowGpuCard; ApplyThemeChange(); }),
             ("CPU", _settings.DashboardShowCpuCard, palette.Primary, () => { _settings.DashboardShowCpuCard = !_settings.DashboardShowCpuCard; ApplyThemeChange(); }),
             ("RAM", _settings.DashboardShowRamCard, palette.Secondary, () => { _settings.DashboardShowRamCard = !_settings.DashboardShowRamCard; ApplyThemeChange(); })
         ]);
-        y += rowStep;
+        y += mStack ? (int)Px(68) : rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Spotify Music Deck", "Vinyl disc art, transport, volume mixer, & Song Picker", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
+        DrawToggleListRow(g, x, y, w, "Spotify Music & Audio Deck", "Spinning vinyl art, transport, Spotify + System Volume mixer, & Song Picker", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
         {
             _settings.WidgetSpotifyEnabled = !_settings.WidgetSpotifyEnabled;
             ApplyThemeChange();
         });
         y += rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Active Target App Widget", "Displays foreground game or desktop status", _settings.WidgetActiveAppEnabled, palette.Primary, () =>
+        DrawToggleListRow(g, x, y, w, "Active Target App Widget", "Displays foreground game or standby status", _settings.WidgetActiveAppEnabled, palette.Primary, () =>
         {
             _settings.WidgetActiveAppEnabled = !_settings.WidgetActiveAppEnabled;
             ApplyThemeChange();
@@ -2023,37 +2242,43 @@ public sealed class DashboardForm : Form
         int uW = (int)Px(92);
         int capW = (int)Px(156);
         int totW = uW + capW + 10;
-        DrawSettingRowHeader(g, x, y, w - totW - 14, "Temp Unit & FPS Target", "Display \u00B0C/\u00B0F and sparkline reference cap");
-        DrawUnderlineTabs(g, new Rectangle(x + w - totW, y + 2, uW, 24), palette.Primary, ["\u00B0C", "\u00B0F"], _settings.UseFahrenheit ? 1 : 0, idx =>
+        bool uStack = w < totW + 180;
+        DrawSettingRowHeader(g, x, y, uStack ? w : w - totW - 14, "Temp Unit & FPS Target", "Display \u00B0C/\u00B0F and sparkline reference cap");
+        int uCtrlY = uStack ? y + (int)Px(34) : y + 2;
+        int uRight = uStack ? x + Math.Min(w, totW) : x + w;
+        DrawUnderlineTabs(g, new Rectangle(uRight - totW, uCtrlY, uW, 24), palette.Primary, ["\u00B0C", "\u00B0F"], _settings.UseFahrenheit ? 1 : 0, idx =>
         {
             _settings.UseFahrenheit = idx == 1;
             ApplyThemeChange();
         });
         int capIdx = _settings.FpsTargetCap <= 75 ? 0 : (_settings.FpsTargetCap <= 160 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - capW, y + 2, capW, 24), palette.Secondary, ["60", "144", "240"], capIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(uRight - capW, uCtrlY, capW, 24), palette.Secondary, ["60", "144", "240"], capIdx, idx =>
         {
             _settings.FpsTargetCap = idx switch { 0 => 60, 1 => 144, _ => 240 };
             ApplyThemeChange();
         });
+        return y + (uStack ? (int)Px(68) : rowStep);
     }
 
-    private void DrawIngameSection(Graphics g, int x, int y, int w, int maxBottom, DashboardPalette palette)
+    private int DrawIngameSection(Graphics g, int x, int y, int w, int maxBottom, DashboardPalette palette)
     {
         DrawSectionTitle(g, x, y, "IN-GAME OVERLAY", palette.Primary);
-        int rowStep = (int)Px(50);
-        int tabH = (int)Px(26);
-        y += (int)Px(30);
+        int rowStep = (int)Px(46);
+        int stackStep = (int)Px(66);
+        int tabH = (int)Px(24);
+        y += (int)Px(28);
 
-        DrawToggleListRow(g, x, y, w, "Show In-Game Overlay", "Floating transparent HUD over games", _settings.Visible, palette.Primary, () =>
+        DrawToggleListRow(g, x, y, w, "Show In-Game Overlay", "Floating transparent HUD attached strictly to games", _settings.Visible, palette.Primary, () =>
         {
             _settings.Visible = !_settings.Visible;
             ApplyThemeChange();
         });
         y += rowStep;
 
-        int colorTabsW = (int)Px(260);
-        DrawSettingRowHeader(g, x, y, w - colorTabsW - 14, "Overlay Color", "Text color over games");
-        DrawUnderlineTabs(g, new Rectangle(x + w - colorTabsW, y + 2, colorTabsW, tabH), _settings.ResolveTextColor(),
+        int colorTabsW = (int)Px(240);
+        bool colStack = w < colorTabsW + 170;
+        DrawSettingRowHeader(g, x, y, colStack ? w : w - colorTabsW - 14, "Overlay Color", "Text color over games");
+        DrawUnderlineTabs(g, new Rectangle(colStack ? x : x + w - colorTabsW, colStack ? y + (int)Px(34) : y + 2, colorTabsW, tabH), _settings.ResolveTextColor(),
             ["Steam", "Neon", "Cyan", "White"],
             (int)_settings.ColorTheme,
             idx =>
@@ -2062,35 +2287,40 @@ public sealed class DashboardForm : Form
                 if (_settings.ColorTheme != OverlayColorTheme.CleanWhite) _settings.LastAccentTheme = _settings.ColorTheme;
                 ApplyThemeChange();
             });
-        y += rowStep;
+        y += colStack ? stackStep : rowStep;
 
-        int layW = (int)Px(114);
-        int szW = (int)Px(106);
-        int bgW = (int)Px(118);
+        int layW = (int)Px(110);
+        int szW = (int)Px(98);
+        int bgW = (int)Px(112);
         int totalLayW = layW + szW + bgW + 16;
-        DrawSettingRowHeader(g, x, y, w - totalLayW - 14, "Layout, Size & Backdrop", "Click preview corners below to move overlay");
-        DrawUnderlineTabs(g, new Rectangle(x + w - totalLayW, y + 2, layW, tabH), palette.Secondary, ["Stack", "Bar"], _settings.LayoutMode == OverlayLayoutMode.MultiLine ? 0 : 1, idx =>
+        bool layStack = w < totalLayW + 170;
+        DrawSettingRowHeader(g, x, y, layStack ? w : w - totalLayW - 14, "Layout, Size & Backdrop", "Click preview corners below to move overlay");
+        int layCtrlY = layStack ? y + (int)Px(34) : y + 2;
+        int layRight = layStack ? x + Math.Min(w, totalLayW) : x + w;
+        DrawUnderlineTabs(g, new Rectangle(layRight - totalLayW, layCtrlY, layW, tabH), palette.Secondary, ["Stack", "Bar"], _settings.LayoutMode == OverlayLayoutMode.MultiLine ? 0 : 1, idx =>
         {
             _settings.LayoutMode = idx == 0 ? OverlayLayoutMode.MultiLine : OverlayLayoutMode.SingleLine;
             ApplyThemeChange();
         });
         int szIdx = _settings.FontSizePt <= 9.8f ? 0 : (_settings.FontSizePt <= 12.2f ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - bgW - szW - 8, y + 2, szW, tabH), palette.Primary, ["S", "M", "L"], szIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(layRight - bgW - szW - 8, layCtrlY, szW, tabH), palette.Primary, ["S", "M", "L"], szIdx, idx =>
         {
             _settings.FontSizePt = idx switch { 0 => 9.5f, 1 => 11f, _ => 14f };
             ApplyThemeChange();
         });
-        DrawUnderlineTabs(g, new Rectangle(x + w - bgW, y + 2, bgW, tabH), palette.Secondary, ["Clear", "Pill"], _settings.OverlayPillBackground ? 1 : 0, idx =>
+        DrawUnderlineTabs(g, new Rectangle(layRight - bgW, layCtrlY, bgW, tabH), palette.Secondary, ["Clear", "Pill"], _settings.OverlayPillBackground ? 1 : 0, idx =>
         {
             _settings.OverlayPillBackground = idx == 1;
             ApplyThemeChange();
         });
-        y += rowStep;
+        y += layStack ? stackStep : rowStep;
 
-        DrawSettingRowHeader(g, x, y, Math.Max(140, w - 420), "Visible Metrics", "FPS & Temps default; toggle extras");
-        DrawMiniSwitchGroup(g, x + w, y + 2,
+        bool metStack = w < 690;
+        DrawSettingRowHeader(g, x, y, metStack ? w : Math.Max(140, w - 470), "Visible Metrics", "FPS & Temps default; toggle extras (incl. 1% Low)");
+        DrawMiniSwitchGroup(g, metStack ? x + Math.Min(w, 455) : x + w, metStack ? y + (int)Px(34) : y + 2,
         [
             ("FPS", _settings.ShowFps, palette.Primary, () => { _settings.ShowFps = !_settings.ShowFps; ApplyThemeChange(); }),
+            ("1%", _settings.ShowOnePctLowInOverlay, palette.Secondary, () => { _settings.ShowOnePctLowInOverlay = !_settings.ShowOnePctLowInOverlay; ApplyThemeChange(); }),
             ("GPU", _settings.ShowGpu, palette.Primary, () => { _settings.ShowGpu = !_settings.ShowGpu; ApplyThemeChange(); }),
             ("CPU", _settings.ShowCpu, palette.Primary, () => { _settings.ShowCpu = !_settings.ShowCpu; ApplyThemeChange(); }),
             ("RAM", _settings.ShowRam, palette.Primary, () => { _settings.ShowRam = !_settings.ShowRam; ApplyThemeChange(); }),
@@ -2098,55 +2328,59 @@ public sealed class DashboardForm : Form
             ("Net", _settings.ShowNetworkInOverlay, palette.Secondary, () => { _settings.ShowNetworkInOverlay = !_settings.ShowNetworkInOverlay; ApplyThemeChange(); }),
             ("Time", _settings.ShowClockInOverlay, palette.Secondary, () => { _settings.ShowClockInOverlay = !_settings.ShowClockInOverlay; ApplyThemeChange(); })
         ]);
-        y += rowStep;
+        y += metStack ? stackStep : rowStep;
 
-        int fntW = (int)Px(198);
-        int opW = (int)Px(120);
-        int ramW = (int)Px(126);
+        int fntW = (int)Px(176);
+        int opW = (int)Px(116);
+        int ramW = (int)Px(118);
         int totalFntW = fntW + opW + ramW + 16;
-        DrawSettingRowHeader(g, x, y, w - totalFntW - 14, "Font, Opacity & RAM", "Typography, transparency & memory");
+        bool fntStack = w < totalFntW + 170;
+        DrawSettingRowHeader(g, x, y, fntStack ? w : w - totalFntW - 14, "Font, Opacity & RAM", "Typography (Arial / Consolas Mono / Segoe), alpha & memory");
+        int fntCtrlY = fntStack ? y + (int)Px(34) : y + 2;
+        int fntRight = fntStack ? x + Math.Min(w, totalFntW) : x + w;
         int fontIdx = _settings.FontFamily.Equals("Arial", StringComparison.OrdinalIgnoreCase) ? 0
             : (_settings.FontFamily.Equals("Segoe UI", StringComparison.OrdinalIgnoreCase) ? 2 : 1);
-        DrawUnderlineTabs(g, new Rectangle(x + w - totalFntW, y + 2, fntW, tabH), palette.Primary, ["Arial", "Consolas", "Segoe"], fontIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(fntRight - totalFntW, fntCtrlY, fntW, tabH), palette.Primary, ["Arial", "Mono", "Segoe"], fontIdx, idx =>
         {
             _settings.FontFamily = idx switch { 0 => "Arial", 2 => "Segoe UI", _ => "Consolas" };
             ApplyThemeChange();
         });
         int opIdx = _settings.Opacity <= 190 ? 0 : (_settings.Opacity <= 230 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - ramW - opW - 8, y + 2, opW, tabH), palette.Primary, ["70%", "85%", "100%"], opIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(fntRight - ramW - opW - 8, fntCtrlY, opW, tabH), palette.Primary, ["70%", "85%", "100%"], opIdx, idx =>
         {
             _settings.Opacity = idx switch { 0 => 178, 1 => 217, _ => 255 };
             ApplyThemeChange();
         });
-        DrawUnderlineTabs(g, new Rectangle(x + w - ramW, y + 2, ramW, tabH), palette.Secondary, ["GB", "%", "Both"], (int)_settings.RamFormat, idx =>
+        DrawUnderlineTabs(g, new Rectangle(fntRight - ramW, fntCtrlY, ramW, tabH), palette.Secondary, ["GB", "%", "Both"], (int)_settings.RamFormat, idx =>
         {
             _settings.RamFormat = (RamDisplayFormat)idx;
             ApplyThemeChange();
         });
-        y += rowStep;
+        y += fntStack ? stackStep : rowStep;
 
-        int mW = (int)Px(168);
-        int oW = (int)Px(134);
+        int mW = (int)Px(162);
+        int oW = (int)Px(128);
         int totMoW = mW + oW + 10;
-        DrawSettingRowHeader(g, x, y, w - totMoW - 14, "Edge Margin & Text Outline", "Corner padding and readability border");
+        bool moStack = w < totMoW + 170;
+        DrawSettingRowHeader(g, x, y, moStack ? w : w - totMoW - 14, "Edge Margin & Text Outline", "Corner padding and readability border");
+        int moCtrlY = moStack ? y + (int)Px(34) : y + 2;
+        int moRight = moStack ? x + Math.Min(w, totMoW) : x + w;
         int mIdx = _settings.MarginPx <= 8 ? 0 : (_settings.MarginPx <= 16 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - totMoW, y + 2, mW, tabH), palette.Primary, ["6px", "12px", "24px"], mIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(moRight - totMoW, moCtrlY, mW, tabH), palette.Primary, ["6px", "12px", "24px"], mIdx, idx =>
         {
             _settings.MarginPx = idx switch { 0 => 6, 1 => 12, _ => 24 };
             ApplyThemeChange();
         });
-        DrawUnderlineTabs(g, new Rectangle(x + w - oW, y + 2, oW, tabH), palette.Secondary, ["Soft", "Outline"], _settings.OverlayTextOutline ? 1 : 0, idx =>
+        DrawUnderlineTabs(g, new Rectangle(moRight - oW, moCtrlY, oW, tabH), palette.Secondary, ["Soft", "Outline"], _settings.OverlayTextOutline ? 1 : 0, idx =>
         {
             _settings.OverlayTextOutline = idx == 1;
             ApplyThemeChange();
         });
-        y += (int)Px(54);
+        y += moStack ? stackStep + 4 : (int)Px(50);
 
-        int pvH = Math.Min(160, maxBottom - y - 10);
-        if (pvH >= 70)
-        {
-            DrawIngameScreenPreview(g, new Rectangle(x, y, w, pvH), palette);
-        }
+        int pvH = Math.Clamp(maxBottom - y - 14, 120, 165);
+        DrawIngameScreenPreview(g, new Rectangle(x, y, w, pvH), palette);
+        return y + pvH + 10;
     }
 
     private void DrawIngameScreenPreview(Graphics g, Rectangle rect, DashboardPalette palette)
@@ -2179,11 +2413,11 @@ public sealed class DashboardForm : Form
             g.DrawEllipse(guidePen, cx - 10, cy - 10, 20, 20);
         }
 
-        using (var hintFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var hintBrush = new SolidBrush(Color.FromArgb(120, 160, 178, 200)))
+        using (var hintFont = new Font("Arial", Math.Max(8f, scr.Height * 0.068f), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var hintBrush = new SolidBrush(Color.FromArgb(72, 160, 178, 200)))
         using (var hintSf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
-            g.DrawString("CLICK ANY CORNER TO MOVE OVERLAY", hintFont, hintBrush, scr, hintSf);
+            g.DrawString("CLICK CORNER TO POSITION", hintFont, hintBrush, scr, hintSf);
         }
 
         // 4 clickable corner hitboxes
@@ -2217,7 +2451,7 @@ public sealed class DashboardForm : Form
 
         // Render live-styled HUD counter in the exact selected corner
         string pvText = BuildIngamePreviewText();
-        float pvPt = Math.Max(9f, Px(_settings.FontSizePt * 1.05f));
+        float pvPt = Math.Clamp(scr.Height * 0.088f, 8.5f, 12.5f);
         using var pvFont = new Font(_settings.FontFamily, pvPt, FontStyle.Bold, GraphicsUnit.Pixel);
         using var pvBrush = new SolidBrush(Color.FromArgb(_settings.Opacity, _settings.ResolveTextColor()));
         using var pvShadow = new SolidBrush(Color.FromArgb(Math.Min(210, (int)_settings.Opacity), 0, 0, 0));
@@ -2244,7 +2478,7 @@ public sealed class DashboardForm : Form
         g.DrawString(pvText, pvFont, pvBrush, textBox, pvSf);
     }
 
-    private void DrawPerformanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
+    private int DrawPerformanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
         DrawSectionTitle(g, x, y, "UPDATES, LOGS & INTEGRATIONS", palette.Primary);
         int rowStep = (int)Px(48);
@@ -2263,25 +2497,54 @@ public sealed class DashboardForm : Form
             y += rowStep;
         }
 
-        DrawSettingRowHeader(g, x, y, w - 380, "Update Source",
-            string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);
-        DrawActionLink(g, new Rectangle(x + w - 368, y + 2, 108, 28), "Patch Notes", palette.Secondary, false, () => ShowPatchNotesDialog(false));
-        DrawActionLink(g, new Rectangle(x + w - 252, y + 2, 116, 28), "Set Source...", palette.Secondary, false, OpenUpdateSourceDialog);
-        DrawActionLink(g, new Rectangle(x + w - 128, y + 2, 128, 28), "Check Updates", palette.Primary, true, () => CheckForUpdatesRequested?.Invoke());
-        y += rowStep;
+        bool narrow = w < 540;
+        if (narrow)
+        {
+            DrawSettingRowHeader(g, x, y, w, "Update Source",
+                string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);
+            y += (int)Px(40);
+            int btnW = Math.Max(88, (w - 16) / 3);
+            DrawActionLink(g, new Rectangle(x, y, btnW, 28), "Patch Notes", palette.Secondary, false, () => ShowPatchNotesDialog(false));
+            DrawActionLink(g, new Rectangle(x + btnW + 8, y, btnW, 28), "Set Source...", palette.Secondary, false, OpenUpdateSourceDialog);
+            DrawActionLink(g, new Rectangle(x + (btnW + 8) * 2, y, w - (btnW + 8) * 2, 28), "Check Updates", palette.Primary, true, () => CheckForUpdatesRequested?.Invoke());
+            y += (int)Px(38);
 
-        DrawToggleListRow(g, x, y, w - 180, "Thermal Alerts", "Tray warning notification when temp exceeds threshold", _settings.ThermalAlertsEnabled, palette.Primary, () =>
+            DrawToggleListRow(g, x, y, w, "Thermal Alerts", "Tray warning notification + alert chime", _settings.ThermalAlertsEnabled, palette.Primary, () =>
+            {
+                _settings.ThermalAlertsEnabled = !_settings.ThermalAlertsEnabled;
+                ApplyThemeChange();
+            });
+            y += (int)Px(42);
+            int thIdx = _settings.ThermalAlertThresholdC <= 78 ? 0 : (_settings.ThermalAlertThresholdC <= 88 ? 1 : 2);
+            DrawUnderlineTabs(g, new Rectangle(x, y, Math.Min(w, 210), 24), palette.Secondary, ["75\u00B0C", "85\u00B0C", "92\u00B0C"], thIdx, idx =>
+            {
+                _settings.ThermalAlertThresholdC = idx switch { 0 => 75, 1 => 85, _ => 92 };
+                ApplyThemeChange();
+            });
+            y += (int)Px(34);
+        }
+        else
         {
-            _settings.ThermalAlertsEnabled = !_settings.ThermalAlertsEnabled;
-            ApplyThemeChange();
-        });
-        int thIdx = _settings.ThermalAlertThresholdC <= 78 ? 0 : (_settings.ThermalAlertThresholdC <= 88 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(x + w - 170, y + 8, 170, 24), palette.Secondary, ["75\u00B0C", "85\u00B0C", "92\u00B0C"], thIdx, idx =>
-        {
-            _settings.ThermalAlertThresholdC = idx switch { 0 => 75, 1 => 85, _ => 92 };
-            ApplyThemeChange();
-        });
-        y += rowStep;
+            DrawSettingRowHeader(g, x, y, w - 380, "Update Source",
+                string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);
+            DrawActionLink(g, new Rectangle(x + w - 368, y + 2, 108, 28), "Patch Notes", palette.Secondary, false, () => ShowPatchNotesDialog(false));
+            DrawActionLink(g, new Rectangle(x + w - 252, y + 2, 116, 28), "Set Source...", palette.Secondary, false, OpenUpdateSourceDialog);
+            DrawActionLink(g, new Rectangle(x + w - 128, y + 2, 128, 28), "Check Updates", palette.Primary, true, () => CheckForUpdatesRequested?.Invoke());
+            y += rowStep;
+
+            DrawToggleListRow(g, x, y, w - 180, "Thermal Alerts", "Tray warning notification + alert chime when temp exceeds threshold", _settings.ThermalAlertsEnabled, palette.Primary, () =>
+            {
+                _settings.ThermalAlertsEnabled = !_settings.ThermalAlertsEnabled;
+                ApplyThemeChange();
+            });
+            int thIdx = _settings.ThermalAlertThresholdC <= 78 ? 0 : (_settings.ThermalAlertThresholdC <= 88 ? 1 : 2);
+            DrawUnderlineTabs(g, new Rectangle(x + w - 170, y + 8, 170, 24), palette.Secondary, ["75\u00B0C", "85\u00B0C", "92\u00B0C"], thIdx, idx =>
+            {
+                _settings.ThermalAlertThresholdC = idx switch { 0 => 75, 1 => 85, _ => 92 };
+                ApplyThemeChange();
+            });
+            y += rowStep;
+        }
 
         DrawToggleListRow(g, x, y, w, "Match Benchmark Logger (CSV)", "Saves FPS, 1% Low, and peak temps to Documents\\HippoLay Benchmarks", _settings.BenchmarkLoggingEnabled, palette.Secondary, () =>
         {
@@ -2297,7 +2560,7 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 150, "Benchmark CSV Folder", "View saved match performance logs");
+        DrawSettingRowHeader(g, x, y, Math.Max(140, w - 150), "Benchmark CSV Folder", "View saved match performance logs");
         DrawActionLink(g, new Rectangle(x + w - 136, y + 2, 136, 28), "Open Benchmarks", palette.Primary, false, () =>
         {
             try
@@ -2309,7 +2572,7 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 140, "Quick Hotkeys", "Ctrl+Shift+F10 Overlay  \u00B7  F11 Corner  \u00B7  F9 Color  \u00B7  F12 Dashboard");
+        DrawSettingRowHeader(g, x, y, Math.Max(140, w - 140), "Quick Hotkeys", "Ctrl+Shift+F8 Shot \u00B7 F9 Color \u00B7 F10 HUD \u00B7 F11/F12");
         DrawActionLink(g, new Rectangle(x + w - 128, y + 2, 128, 28), "View Error Log", palette.Secondary, false, () =>
         {
             try
@@ -2324,8 +2587,9 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSettingRowHeader(g, x, y, w - 160, "Uninstall HippoLay", "Remove HippoLay, startup tasks, and app files from this PC");
+        DrawSettingRowHeader(g, x, y, Math.Max(140, w - 160), "Uninstall HippoLay", "Remove app, startup tasks, and files");
         DrawActionLink(g, new Rectangle(x + w - 144, y + 2, 144, 28), "Uninstall...", Color.FromArgb(255, 255, 92, 108), true, UninstallHippoLay);
+        return y + rowStep;
     }
 
     private void UninstallHippoLay()
@@ -2397,7 +2661,7 @@ public sealed class DashboardForm : Form
             string gpu = $"{(_metrics.GpuTempC.HasValue ? $"{Math.Round(_metrics.GpuTempC.Value):0}°C " : "")}{(_metrics.GpuUsagePct.HasValue ? $"{Math.Round(_metrics.GpuUsagePct.Value):0}%" : "--%")}";
             string cpu = $"{(_metrics.CpuTempC.HasValue ? $"{Math.Round(_metrics.CpuTempC.Value):0}°C " : "")}{(_metrics.CpuUsagePct.HasValue ? $"{Math.Round(_metrics.CpuUsagePct.Value):0}%" : "--%")}";
             string ram = _metrics.RamUsedGb.HasValue && _metrics.RamTotalGb.HasValue
-                ? $"{_metrics.RamUsedGb.Value:0.0}/{_metrics.RamTotalGb.Value:0} GB"
+                ? $"{_metrics.RamUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)}/{_metrics.RamTotalGb.Value.ToString("0", CultureInfo.InvariantCulture)} GB"
                 : "--";
             string ver = $"v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}";
 
@@ -2422,7 +2686,7 @@ public sealed class DashboardForm : Form
         if (hovered || active)
         {
             using var pill = CreateRoundedRect(rect, 6f);
-            Color fill = isDanger ? Color.FromArgb(45, 235, 68, 78) : Color.FromArgb(active ? 32 : 18, 255, 255, 255);
+            Color fill = isDanger ? Color.FromArgb(45, 235, 68, 78) : GlassSurface(active ? 32 : 18, active ? 26 : 14);
             using var bg = new SolidBrush(fill);
             g.FillPath(bg, pill);
         }
@@ -2450,11 +2714,11 @@ public sealed class DashboardForm : Form
         if (hovered)
         {
             using var pill = CreateRoundedRect(rect, 6f);
-            using var hoverBg = new SolidBrush(isClose ? Color.FromArgb(205, 210, 48, 58) : Color.FromArgb(28, 255, 255, 255));
+            using var hoverBg = new SolidBrush(isClose ? Color.FromArgb(205, 210, 48, 58) : GlassSurface(28, 22));
             g.FillPath(hoverBg, pill);
         }
 
-        using var pen = new Pen(hovered ? Color.White : color, 1.5f);
+        using var pen = new Pen(hovered ? (isClose ? Color.White : TextMainColor) : color, 1.5f);
         float cx = rect.Left + rect.Width / 2f;
         float cy = rect.Top + rect.Height / 2f;
         if (glyph == "min")
@@ -2692,13 +2956,13 @@ public sealed class DashboardForm : Form
 
         int swW = 36, swH = 18, swX = x + w - swW, swY = y + (rowH - swH) / 2;
         using var trackPath = CreateRoundedRect(new RectangleF(swX, swY, swW, swH), swH / 2f);
-        using var trackBrush = new SolidBrush(isOn ? accent : Color.FromArgb(44, 52, 66));
+        using var trackBrush = new SolidBrush(isOn ? accent : (_settings.IsDayMode ? Color.FromArgb(203, 213, 225) : Color.FromArgb(44, 52, 66)));
         g.FillPath(trackBrush, trackPath);
 
         float thumbX = isOn ? swX + swW - 15 : swX + 3;
         g.FillEllipse(Brushes.White, thumbX, swY + 3, 12, 12);
 
-        using var linePen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f);
+        using var linePen = new Pen(GlassSurface(24, 22), 1f);
         g.DrawLine(linePen, x, y + rowH + 2, x + w, y + rowH + 2);
     }
 
@@ -2725,7 +2989,7 @@ public sealed class DashboardForm : Form
         bool hovered = rect.Contains(_mousePos);
 
         using var path = CreateRoundedRect(rect, 11f);
-        using var bg = new SolidBrush(isOn ? Color.FromArgb(45, accent) : Color.FromArgb(hovered ? 28 : 16, 255, 255, 255));
+        using var bg = new SolidBrush(isOn ? Color.FromArgb(45, accent) : GlassSurface(hovered ? 28 : 16, hovered ? 24 : 12));
         g.FillPath(bg, path);
 
         using var dot = new SolidBrush(isOn ? accent : Color.FromArgb(95, 108, 125));
@@ -2754,7 +3018,7 @@ public sealed class DashboardForm : Form
             if (sel || hov)
             {
                 using var path = CreateRoundedRect(r, 6f);
-                using var bg = new SolidBrush(Color.FromArgb(sel ? 28 : 14, 255, 255, 255));
+                using var bg = new SolidBrush(GlassSurface(sel ? 28 : 14, sel ? 22 : 12));
                 g.FillPath(bg, path);
             }
 
@@ -2802,8 +3066,11 @@ public sealed class DashboardForm : Form
         bool hovered = rect.Contains(_mousePos);
 
         using var path = CreateRoundedRect(rect, 8f);
-        using var bg = new SolidBrush(hovered || isOpen ? Color.FromArgb(255, 26, 32, 44) : Color.FromArgb(255, 18, 22, 30));
-        using var border = new Pen(isOpen ? swatch : (hovered ? Color.FromArgb(140, swatch) : Color.FromArgb(40, 255, 255, 255)), 1f);
+        Color boxBg = _settings.IsDayMode
+            ? (hovered || isOpen ? Color.FromArgb(255, 238, 242, 248) : Color.FromArgb(255, 246, 249, 253))
+            : (hovered || isOpen ? Color.FromArgb(255, 26, 32, 44) : Color.FromArgb(255, 18, 22, 30));
+        using var bg = new SolidBrush(boxBg);
+        using var border = new Pen(isOpen ? swatch : (hovered ? Color.FromArgb(140, swatch) : CardBorderColor), 1f);
         g.FillPath(bg, path);
         g.DrawPath(border, path);
 
@@ -2811,7 +3078,7 @@ public sealed class DashboardForm : Form
         g.FillEllipse(dot, rect.Left + 12, rect.Top + 10, 12, 12);
 
         using var font = new Font("Arial", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var txt = new SolidBrush(Color.FromArgb(238, 244, 250));
+        using var txt = new SolidBrush(TextMainColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 32, rect.Top, rect.Width - 60, rect.Height), sf);
 
@@ -2826,8 +3093,8 @@ public sealed class DashboardForm : Form
         _clickTargets.Add(new ClickTarget(listRect, () => { }));
 
         using var path = CreateRoundedRect(listRect, 8f);
-        using var bg = new SolidBrush(Color.FromArgb(252, 16, 20, 28));
-        using var border = new Pen(Color.FromArgb(65, 255, 255, 255), 1f);
+        using var bg = new SolidBrush(_settings.IsDayMode ? Color.FromArgb(252, 248, 250, 253) : Color.FromArgb(252, 16, 20, 28));
+        using var border = new Pen(_settings.IsDayMode ? CardBorderColor : Color.FromArgb(65, 255, 255, 255), 1f);
         g.FillPath(bg, path);
         g.DrawPath(border, path);
 
@@ -2845,7 +3112,7 @@ public sealed class DashboardForm : Form
             if (isSel || isHov)
             {
                 using var itemPath = CreateRoundedRect(r, 6f);
-                using var itemBg = new SolidBrush(isSel ? Color.FromArgb(50, item.Swatch) : Color.FromArgb(22, 255, 255, 255));
+                using var itemBg = new SolidBrush(isSel ? Color.FromArgb(50, item.Swatch) : GlassSurface(22, 16));
                 g.FillPath(itemBg, itemPath);
             }
 
@@ -2876,6 +3143,12 @@ public sealed class DashboardForm : Form
 
         try
         {
+            if (SpotifyAudioMixer.TryGetMasterVolume(out float sysVol, out bool sysMuted))
+            {
+                _sysVolume = sysVol;
+                _sysMuted = sysMuted;
+            }
+
             Process[] procs = Process.GetProcessesByName("Spotify");
             string? foundTitle = null;
             bool running = procs.Length > 0;
@@ -3094,8 +3367,9 @@ public sealed class DashboardForm : Form
         bool single = _settings.LayoutMode == OverlayLayoutMode.SingleLine;
         if (_settings.ShowFps)
         {
+            string lowSuffix = _settings.ShowOnePctLowInOverlay ? " (1% 128)" : "";
             string ft = _settings.ShowFrameTimeInOverlay ? " (6.9ms)" : string.Empty;
-            parts.Add(single ? $"FPS 144{ft}" : $"FPS  144{ft}");
+            parts.Add(single ? $"FPS 144{lowSuffix}{ft}" : $"FPS  144{lowSuffix}{ft}");
         }
         string gT = _settings.UseFahrenheit ? "147\u00B0F" : "64\u00B0C";
         string cT = _settings.UseFahrenheit ? "136\u00B0F" : "58\u00B0C";
@@ -3113,6 +3387,7 @@ public sealed class DashboardForm : Form
 
     private void ApplyThemeChange()
     {
+        Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
         SettingsChanged?.Invoke();
         Invalidate();
     }
