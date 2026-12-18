@@ -78,6 +78,7 @@ public sealed class SettingsService
 }
 
 public sealed record UpdateCheckResult(bool UpdateAvailable, Version? LatestVersion, string? DownloadUrl, string StatusMessage);
+public readonly record struct UpdateDownloadProgress(double Percent, long BytesReceived, long TotalBytes, double SpeedMBps);
 
 public static class UpdateService
 {
@@ -260,7 +261,11 @@ public static class UpdateService
         }
     }
 
-    public static async Task<(bool Success, string Message)> DownloadAndLaunchSwapAsync(string downloadUrl, Action requestAppExit, CancellationToken ct = default)
+    public static async Task<(bool Success, string Message)> DownloadAndLaunchSwapAsync(
+        string downloadUrl,
+        Action requestAppExit,
+        Action<UpdateDownloadProgress>? onProgress = null,
+        CancellationToken ct = default)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "HippoLayUpdate");
         Directory.CreateDirectory(tempDir);
@@ -285,9 +290,32 @@ public static class UpdateService
                     return (false, $"Download failed (HTTP {(int)resp.StatusCode}).");
                 }
 
+                long totalBytes = resp.Content.Headers.ContentLength ?? -1L;
                 await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 await using FileStream dst = File.Create(downloadPath);
-                await src.CopyToAsync(dst, ct).ConfigureAwait(false);
+
+                byte[] buffer = new byte[65536];
+                long totalRead = 0;
+                var sw = Stopwatch.StartNew();
+                long lastReportMs = -100;
+                int read;
+                while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    totalRead += read;
+
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (onProgress is not null && (nowMs - lastReportMs >= 80 || (totalBytes > 0 && totalRead >= totalBytes)))
+                    {
+                        lastReportMs = nowMs;
+                        double sec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
+                        double speedMBps = (totalRead / (1024.0 * 1024.0)) / sec;
+                        double pct = totalBytes > 0 ? Math.Clamp(totalRead * 100.0 / totalBytes, 0, 100) : 0;
+                        onProgress(new UpdateDownloadProgress(pct, totalRead, totalBytes, speedMBps));
+                    }
+                }
+                onProgress?.Invoke(new UpdateDownloadProgress(100, totalRead, totalBytes > 0 ? totalBytes : totalRead,
+                    (totalRead / (1024.0 * 1024.0)) / Math.Max(0.05, sw.Elapsed.TotalSeconds)));
             }
 
             // Detect ZIP ('PK') vs direct EXE ('MZ')
@@ -397,6 +425,12 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.0", "2026-12-18",
+        [
+            "Overkill Hybrid Custom UI: chamfered cyber-glass cards, circular Frame-Time ring, GPU thermal arc gauge, CPU load ring, 24-segment LED load bars, and 2x supersampled sprites.",
+            "Live Update Progress Bar in the title bar and Settings -> Updates (shows %, MB downloaded, and MB/s speed).",
+            "Fixed Session Clock font scaling so seconds never clip in narrow bottom cards."
+        ]),
         new PatchNoteEntry("v2.10.6", "2026-12-18",
         [
             "Added an in-app Uninstall HippoLay button under Settings -> Updates & System (launches unins000.exe cleanly or opens Windows Apps)."

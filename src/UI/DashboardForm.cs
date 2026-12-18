@@ -58,6 +58,9 @@ public sealed class DashboardForm : Form
     private Rectangle _spotifyVolTrackRect;
 
     private string _updateStatusText = $"Installed: v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}  |  Latest: Not checked";
+    private bool _isUpdating;
+    private double _updatePercent;
+    private string _updateProgressText = string.Empty;
 
     // Cached static background + custom hardware artwork sprites (rebuilt only on theme/size change)
     private Bitmap? _cachedBg;
@@ -191,6 +194,14 @@ public sealed class DashboardForm : Form
     public void SetUpdateStatus(string status)
     {
         _updateStatusText = status;
+        if (Visible) Invalidate();
+    }
+
+    public void SetUpdateProgress(bool active, double percent, string statusText)
+    {
+        _isUpdating = active;
+        _updatePercent = Math.Clamp(percent, 0, 100);
+        _updateProgressText = statusText;
         if (Visible) Invalidate();
     }
 
@@ -561,12 +572,12 @@ public sealed class DashboardForm : Form
         DisposeSprites();
         _cachedSpriteKey = key;
 
-        _sprMonitor = RenderMonitorSprite(56, palette.Primary, palette.Secondary);
-        _sprGpu = RenderGpuCardSprite(56, palette.Primary, palette.Secondary);
-        _sprCpu = RenderCpuDieSprite(56, palette.Secondary, palette.Primary);
-        _sprRam = RenderRamDimmSprite(56, palette.Primary, palette.Secondary);
-        _sprVinyl = RenderSpotifyVinylSprite(58, Color.FromArgb(255, 0x1D, 0xB9, 0x54));
-        _sprGamepad = RenderGamepadSprite(50, palette.Primary, palette.Secondary);
+        _sprMonitor = RenderMonitorSprite(112, palette.Primary, palette.Secondary);
+        _sprGpu = RenderGpuCardSprite(112, palette.Primary, palette.Secondary);
+        _sprCpu = RenderCpuDieSprite(112, palette.Secondary, palette.Primary);
+        _sprRam = RenderRamDimmSprite(112, palette.Primary, palette.Secondary);
+        _sprVinyl = RenderSpotifyVinylSprite(116, Color.FromArgb(255, 0x1D, 0xB9, 0x54));
+        _sprGamepad = RenderGamepadSprite(100, palette.Primary, palette.Secondary);
     }
 
     private static Bitmap RenderMonitorSprite(int sz, Color primary, Color secondary)
@@ -574,6 +585,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 56f;
+        g.ScaleTransform(s, s);
+        sz = 56;
 
         using var bezel = new SolidBrush(Color.FromArgb(255, 28, 34, 46));
         using var rim = new Pen(Color.FromArgb(140, primary), 1.5f);
@@ -604,6 +618,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 56f;
+        g.ScaleTransform(s, s);
+        sz = 56;
 
         // Shroud body
         using var body = new LinearGradientBrush(new Rectangle(3, 12, sz - 6, sz - 22),
@@ -648,6 +665,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 56f;
+        g.ScaleTransform(s, s);
+        sz = 56;
 
         // PCB substrate
         using var pcb = new SolidBrush(Color.FromArgb(255, 20, 56, 46));
@@ -677,6 +697,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 56f;
+        g.ScaleTransform(s, s);
+        sz = 56;
 
         // Two angled/stacked DIMM sticks
         for (int i = 0; i < 2; i++)
@@ -704,6 +727,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 58f;
+        g.ScaleTransform(s, s);
+        sz = 58;
 
         float pad = 3f;
         float d = sz - pad * 2;
@@ -728,6 +754,9 @@ public sealed class DashboardForm : Form
         var bmp = new Bitmap(sz, sz);
         using Graphics g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = sz / 50f;
+        g.ScaleTransform(s, s);
+        sz = 50;
 
         using var body = new SolidBrush(Color.FromArgb(255, 32, 38, 50));
         using var rim = new Pen(Color.FromArgb(140, primary), 1.4f);
@@ -768,6 +797,13 @@ public sealed class DashboardForm : Form
             using var tagBrush = new SolidBrush(_metrics.IsGameDetected ? palette.Primary : Color.FromArgb(145, 160, 180));
             float tagX = brandX + Px(82);
             g.DrawString(tag, subFont, tagBrush, tagX, 16, StringFormat.GenericTypographic);
+        }
+
+        if (_isUpdating && bounds.Width >= 780)
+        {
+            int barW = Math.Clamp(bounds.Width - 640, 180, 340);
+            int barX = (bounds.Width - barW) / 2 + 20;
+            DrawUpdateProgressBar(g, new Rectangle(barX, 8, barW, 30), palette, compact: true);
         }
 
         int y = 10;
@@ -1033,8 +1069,19 @@ public sealed class DashboardForm : Form
         using var ftFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         g.DrawString(ftStr, ftFont, accentBrush, textX, rect.Bottom - Px(26), StringFormat.GenericTypographic);
 
+        // Circular Frame-Time Ring (Concept 1 Hybrid)
+        if (rect.Width >= 480 && rect.Height >= 130)
+        {
+            int ringSz = (int)Math.Clamp(rect.Height * 0.44f, 64f, 88f);
+            int ringX = textX + (int)Px(118);
+            int ringY = rect.Top + (rect.Height - ringSz) / 2 + 4;
+            float ftRatio = _metrics.Fps is > 0 ? Math.Clamp(_metrics.Fps.Value / (float)Math.Max(60, _settings.FpsTargetCap), 0f, 1f) : 0f;
+            DrawCircularRingGauge(g, new Rectangle(ringX, ringY, ringSz, ringSz), ftRatio, palette.Primary, palette.Secondary,
+                _metrics.Fps is > 0 ? $"{(1000.0 / _metrics.Fps.Value):0.0} ms" : "-- ms", "FRAME TIME");
+        }
+
         // Right side: Reset + HUD badge + 1% Low / Min / Avg / Max + Sparkline
-        int graphX = Math.Max(textX + (int)Px(132), rect.Left + (int)(rect.Width * 0.35));
+        int graphX = Math.Max(textX + (rect.Width >= 480 ? (int)Px(220) : (int)Px(132)), rect.Left + (int)(rect.Width * 0.38));
         int graphW = rect.Right - graphX - 18;
 
         DrawHudPill(g, new Rectangle(rect.Right - 134, rect.Top + 12, 62, 22), _settings.ShowFps, palette.Primary, () =>
@@ -1087,7 +1134,15 @@ public sealed class DashboardForm : Form
         });
 
         bool igpuNoTemp = _metrics.IsIntegratedGpu && !_metrics.GpuTempC.HasValue;
-        if (_sprGpu is not null && rect.Width >= 205 && rect.Height >= 115)
+        if (rect.Width >= 250 && rect.Height >= 145 && !igpuNoTemp)
+        {
+            int gaugeSz = (int)Math.Clamp(rect.Height * 0.44f, 68f, 92f);
+            float tempFrac = _metrics.GpuTempC.HasValue ? Math.Clamp(_metrics.GpuTempC.Value / 100f, 0f, 1f) : 0f;
+            Color gaugeCol = _metrics.GpuTempC.HasValue ? ResolveThermalColor(_metrics.GpuTempC.Value, palette.Primary) : palette.Primary;
+            DrawThermalArcGauge(g, new Rectangle(rect.Right - gaugeSz - 16, rect.Top + 38, gaugeSz, gaugeSz),
+                tempFrac, gaugeCol, palette.Secondary, _metrics.GpuTempC.HasValue ? $"{Math.Round(_metrics.GpuTempC.Value):0}\u00B0" : "N/A", "TEMP");
+        }
+        else if (_sprGpu is not null && rect.Width >= 205 && rect.Height >= 115)
         {
             g.DrawImage(_sprGpu, rect.Right - 68, rect.Top + 38, 52, 52);
         }
@@ -1136,7 +1191,14 @@ public sealed class DashboardForm : Form
             ApplyThemeChange();
         });
 
-        if (_sprCpu is not null && rect.Width >= 205 && rect.Height >= 115)
+        if (rect.Width >= 250 && rect.Height >= 145)
+        {
+            int gaugeSz = (int)Math.Clamp(rect.Height * 0.42f, 64f, 86f);
+            float loadFrac = Math.Clamp(_smoothedCpuLoad / 100f, 0f, 1f);
+            DrawCircularRingGauge(g, new Rectangle(rect.Right - gaugeSz - 16, rect.Top + 38, gaugeSz, gaugeSz),
+                loadFrac, palette.Secondary, palette.Primary, $"{Math.Round(_smoothedCpuLoad):0}%", "LOAD");
+        }
+        else if (_sprCpu is not null && rect.Width >= 205 && rect.Height >= 115)
         {
             g.DrawImage(_sprCpu, rect.Right - 68, rect.Top + 38, 52, 52);
         }
@@ -1244,17 +1306,131 @@ public sealed class DashboardForm : Form
         g.DrawString(label, lFont, muted, barX, barY - 19);
         g.DrawString(pctStr, lFont, accBrush, new RectangleF(barX, barY - 19, barW, 18), rSf);
 
-        using var track = CreateRoundedRect(new RectangleF(barX, barY, barW, 7), 3.5f);
-        using var tBrush = new SolidBrush(Color.FromArgb(30, 38, 52));
-        g.FillPath(tBrush, track);
+        // Segmented Cyber-LED Bar (Concept 1 & 2 Hybrid)
+        const int segCount = 24;
+        float segGap = 2.5f;
+        float segW = (barW - segGap * (segCount - 1)) / segCount;
+        int litCount = (int)Math.Round(segCount * Math.Clamp(smoothedPct / 100f, 0f, 1f));
+        Color segTrackCol = _settings.IsDayMode ? Color.FromArgb(225, 232, 240) : Color.FromArgb(24, 31, 44);
+        using var tBrush = new SolidBrush(segTrackCol);
+        using var litBrush = new LinearGradientBrush(
+            new RectangleF(barX, barY, Math.Max(10, barW), 8),
+            accent,
+            Color.FromArgb(255, Math.Min(255, accent.R + 40), Math.Min(255, accent.G + 40), Math.Min(255, accent.B + 40)),
+            LinearGradientMode.Horizontal);
 
-        int fillW = (int)(barW * Math.Clamp(smoothedPct / 100f, 0f, 1f));
+        for (int i = 0; i < segCount; i++)
+        {
+            float sx = barX + i * (segW + segGap);
+            using var segPath = CreateRoundedRect(new RectangleF(sx, barY, Math.Max(2f, segW), 8), 2f);
+            g.FillPath(i < litCount ? litBrush : tBrush, segPath);
+        }
+    }
+
+    private static GraphicsPath CreateChamferedRect(RectangleF r, float c)
+    {
+        float k = Math.Min(c, Math.Min(r.Width, r.Height) * 0.25f);
+        var path = new GraphicsPath();
+        path.AddPolygon(new PointF[]
+        {
+            new(r.Left + k, r.Top),
+            new(r.Right - k, r.Top),
+            new(r.Right, r.Top + k),
+            new(r.Right, r.Bottom - k),
+            new(r.Right - k, r.Bottom),
+            new(r.Left + k, r.Bottom),
+            new(r.Left, r.Bottom - k),
+            new(r.Left, r.Top + k)
+        });
+        path.CloseFigure();
+        return path;
+    }
+
+    private void DrawCircularRingGauge(Graphics g, Rectangle rect, float fraction, Color primary, Color secondary, string centerText, string subText)
+    {
+        if (rect.Width < 30 || rect.Height < 30) return;
+        float stroke = Math.Max(4f, rect.Width * 0.085f);
+        RectangleF arcRect = new(rect.Left + stroke / 2f, rect.Top + stroke / 2f, rect.Width - stroke, rect.Height - stroke);
+
+        using var trackPen = new Pen(_settings.IsDayMode ? Color.FromArgb(220, 228, 238) : Color.FromArgb(30, 38, 52), stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(trackPen, arcRect, 0, 360);
+
+        float sweep = Math.Clamp(fraction, 0f, 1f) * 360f;
+        if (sweep >= 4f)
+        {
+            using var glowPen = new Pen(Color.FromArgb(45, primary), stroke + 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var arcPen = new Pen(primary, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(glowPen, arcRect, -90f, sweep);
+            g.DrawArc(arcPen, arcRect, -90f, sweep);
+        }
+
+        using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.19f, 10f, 16f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Arial", Math.Clamp(rect.Width * 0.105f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valBrush = new SolidBrush(TextMainColor);
+        using var subBrush = new SolidBrush(TextMutedColor);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+
+        g.DrawString(centerText, valFont, valBrush, new RectangleF(rect.Left, rect.Top + rect.Height * 0.24f, rect.Width, rect.Height * 0.34f), sf);
+        g.DrawString(subText, subFont, subBrush, new RectangleF(rect.Left, rect.Top + rect.Height * 0.56f, rect.Width, rect.Height * 0.24f), sf);
+    }
+
+    private void DrawThermalArcGauge(Graphics g, Rectangle rect, float fraction, Color primary, Color secondary, string centerText, string subText)
+    {
+        if (rect.Width < 36 || rect.Height < 36) return;
+        float stroke = Math.Max(4.5f, rect.Width * 0.09f);
+        RectangleF arcRect = new(rect.Left + stroke / 2f, rect.Top + stroke / 2f, rect.Width - stroke, rect.Height - stroke);
+
+        using var trackPen = new Pen(_settings.IsDayMode ? Color.FromArgb(220, 228, 238) : Color.FromArgb(30, 38, 52), stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(trackPen, arcRect, 135f, 270f);
+
+        float sweep = Math.Clamp(fraction, 0f, 1f) * 270f;
+        if (sweep >= 4f)
+        {
+            using var glowPen = new Pen(Color.FromArgb(50, primary), stroke + 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var arcPen = new Pen(primary, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(glowPen, arcRect, 135f, sweep);
+            g.DrawArc(arcPen, arcRect, 135f, sweep);
+        }
+
+        using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.22f, 11f, 18f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Arial", Math.Clamp(rect.Width * 0.11f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valBrush = new SolidBrush(TextMainColor);
+        using var subBrush = new SolidBrush(TextMutedColor);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+
+        g.DrawString(centerText, valFont, valBrush, new RectangleF(rect.Left, rect.Top + rect.Height * 0.28f, rect.Width, rect.Height * 0.34f), sf);
+        g.DrawString(subText, subFont, subBrush, new RectangleF(rect.Left, rect.Top + rect.Height * 0.60f, rect.Width, rect.Height * 0.24f), sf);
+    }
+
+    private void DrawUpdateProgressBar(Graphics g, Rectangle rect, DashboardPalette palette, bool compact)
+    {
+        using var shell = CreateRoundedRect(rect, 8f);
+        using var bg = new SolidBrush(_settings.IsDayMode ? Color.FromArgb(240, 245, 252) : Color.FromArgb(235, 11, 16, 26));
+        using var border = new Pen(Color.FromArgb(140, palette.Primary), 1f);
+        g.FillPath(bg, shell);
+        g.DrawPath(border, shell);
+
+        int pad = compact ? 6 : 10;
+        int trackH = compact ? 5 : 8;
+        int trackY = rect.Bottom - trackH - (compact ? 4 : 7);
+        int trackW = rect.Width - pad * 2;
+        using var track = CreateRoundedRect(new RectangleF(rect.Left + pad, trackY, trackW, trackH), trackH / 2f);
+        using var trackBrush = new SolidBrush(Color.FromArgb(30, 40, 56));
+        g.FillPath(trackBrush, track);
+
+        int fillW = (int)(trackW * Math.Clamp(_updatePercent / 100.0, 0.0, 1.0));
         if (fillW >= 6)
         {
-            using var fill = CreateRoundedRect(new RectangleF(barX, barY, fillW, 7), 3.5f);
-            using var fBrush = new SolidBrush(accent);
-            g.FillPath(fBrush, fill);
+            using var fill = CreateRoundedRect(new RectangleF(rect.Left + pad, trackY, fillW, trackH), trackH / 2f);
+            using var grad = new LinearGradientBrush(new Rectangle(rect.Left + pad, trackY, Math.Max(8, fillW), trackH), palette.Secondary, palette.Primary, LinearGradientMode.Horizontal);
+            g.FillPath(grad, fill);
         }
+
+        using var font = new Font("Arial", compact ? 10.5f : 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var brush = new SolidBrush(TextMainColor);
+        using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        string txt = string.IsNullOrWhiteSpace(_updateProgressText) ? $"Updating... {_updatePercent:0}%" : _updateProgressText;
+        g.DrawString(txt, font, brush, new RectangleF(rect.Left + pad, rect.Top + (compact ? 3 : 5), trackW, 16), sf);
     }
 
     private void DrawHudPill(Graphics g, Rectangle rect, bool isOn, Color accent, Action onClick)
@@ -1284,7 +1460,7 @@ public sealed class DashboardForm : Form
         Color topCol = _settings.IsDayMode
             ? Color.FromArgb(cardBg.A, Math.Max(235, cardBg.R - (hovered ? 8 : 2)), Math.Max(238, cardBg.G - (hovered ? 6 : 1)), Math.Max(242, cardBg.B - (hovered ? 4 : 0)))
             : Color.FromArgb(cardBg.A, Math.Min(255, cardBg.R + (hovered ? 12 : 7)), Math.Min(255, cardBg.G + (hovered ? 14 : 8)), Math.Min(255, cardBg.B + (hovered ? 18 : 11)));
-        using var path = CreateRoundedRect(rect, 12f);
+        using var path = CreateChamferedRect(rect, 9f);
         using var bg = new LinearGradientBrush(rect, topCol, cardBg, LinearGradientMode.Vertical);
         using var border = new Pen(hovered ? Color.FromArgb(150, accent) : CardBorderColor, 1f);
         g.FillPath(bg, path);
@@ -1298,7 +1474,7 @@ public sealed class DashboardForm : Form
     private void DrawCardSurface(Graphics g, Rectangle rect, Color cardBg, Color borderColor)
     {
         if (rect.Width < 4 || rect.Height < 4) return;
-        using var path = CreateRoundedRect(rect, 12f);
+        using var path = CreateChamferedRect(rect, 9f);
         Color topCol = _settings.IsDayMode
             ? Color.FromArgb(cardBg.A, 252, 253, 255)
             : Color.FromArgb(cardBg.A, Math.Min(255, cardBg.R + 7), Math.Min(255, cardBg.G + 8), Math.Min(255, cardBg.B + 11));
@@ -1415,7 +1591,7 @@ public sealed class DashboardForm : Form
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
         using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var timeFont = new Font("Arial", Math.Max(Px(16f), rect.Height * 0.22f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var timeFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.22f, rect.Width * 0.165f), Px(13f), Px(28f)), FontStyle.Bold, GraphicsUnit.Pixel);
         using var subFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var acc = new SolidBrush(palette.Secondary);
@@ -2060,6 +2236,12 @@ public sealed class DashboardForm : Form
             ApplyThemeChange();
         });
         y += rowStep;
+
+        if (_isUpdating)
+        {
+            DrawUpdateProgressBar(g, new Rectangle(x, y, w, 38), palette, compact: false);
+            y += rowStep;
+        }
 
         DrawSettingRowHeader(g, x, y, w - 380, "Update Source",
             string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl) ? "ContentHippo/HippoLay" : _settings.UpdateManifestUrl);

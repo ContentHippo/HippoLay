@@ -495,14 +495,25 @@ public sealed class TrayApplicationContext : ApplicationContext
                 return;
             }
 
-            _dashboardForm.SetUpdateStatus($"Downloading v{check.LatestVersion}...");
+            _dashboardForm.SetUpdateStatus($"Downloading v{latVer}...");
+            _dashboardForm.SetUpdateProgress(true, 0, $"Downloading v{latVer}...");
             (bool ok, string msg) = await UpdateService.DownloadAndLaunchSwapAsync(
                 check.DownloadUrl,
                 () => _dashboardForm.BeginInvoke(ExitThread),
+                prog => ApplyOnUi(() =>
+                {
+                    double rxMb = prog.BytesReceived / (1024.0 * 1024.0);
+                    string text = prog.TotalBytes > 0
+                        ? $"Downloading v{latVer}... {prog.Percent:0}%  \u00B7  {rxMb:0.0} / {prog.TotalBytes / (1024.0 * 1024.0):0.0} MB ({prog.SpeedMBps:0.0} MB/s)"
+                        : $"Downloading v{latVer}... {rxMb:0.0} MB ({prog.SpeedMBps:0.0} MB/s)";
+                    _dashboardForm.SetUpdateProgress(true, prog.Percent, text);
+                    _dashboardForm.SetUpdateStatus(text);
+                }),
                 _pollCts.Token);
 
             if (!ok)
             {
+                _dashboardForm.SetUpdateProgress(false, 0, string.Empty);
                 _dashboardForm.SetUpdateStatus(msg);
                 MessageBox.Show(_dashboardForm, msg, "HippoLay Update Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
