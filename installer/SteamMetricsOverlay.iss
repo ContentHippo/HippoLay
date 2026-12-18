@@ -2,7 +2,7 @@
 ; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.1"
+#define MyAppVersion "2.11.2"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"
@@ -102,8 +102,10 @@ end;
 
 function PawnIOInstalled(): Boolean;
 begin
-  Result := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
-         or FileExists(ExpandConstant('{autopf}\PawnIO\PawnIO.sys'));
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PawnIO')
+         or RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
+         or FileExists(ExpandConstant('{autopf}\PawnIO\PawnIO.sys'))
+         or FileExists(ExpandConstant('{sys}\drivers\PawnIO.sys'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

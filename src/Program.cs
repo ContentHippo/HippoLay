@@ -43,18 +43,40 @@ internal static class Program
 
         Services.AppLogger.Info($"HippoLay v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build} started (Admin={IsRunningAsAdministrator()})");
 
-        using var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
-        if (!createdNew)
+        Mutex? mutex = null;
+        bool createdNew = false;
+        for (int attempt = 0; attempt < 15; attempt++)
         {
-            uint showMsg = NativeMethods.RegisterWindowMessage("HippoLay_ShowWindow_Msg");
-            if (showMsg != 0)
-            {
-                NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, showMsg, IntPtr.Zero, IntPtr.Zero);
-            }
-            return;
+            mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out createdNew);
+            if (createdNew) break;
+            mutex.Dispose();
+            mutex = null;
+            Thread.Sleep(150);
         }
 
-        Application.Run(new TrayApplicationContext());
+        using (mutex)
+        {
+            if (!createdNew)
+            {
+                Services.AppLogger.Info("Another HippoLay instance is already running; broadcasting show window.");
+                uint showMsg = NativeMethods.RegisterWindowMessage("HippoLay_ShowWindow_Msg");
+                if (showMsg != 0)
+                {
+                    NativeMethods.PostMessage(NativeMethods.HWND_BROADCAST, showMsg, IntPtr.Zero, IntPtr.Zero);
+                }
+                return;
+            }
+
+            try
+            {
+                Application.Run(new TrayApplicationContext());
+            }
+            catch (Exception ex)
+            {
+                Services.AppLogger.Error("Main Application.Run", ex);
+                MessageBox.Show($"HippoLay encountered a startup error:\n\n{ex.Message}", "HippoLay Startup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
     }
 
     public static bool IsRunningAsAdministrator()
@@ -88,6 +110,7 @@ internal static class Program
     {
         try
         {
+            var beforePids = Process.GetProcessesByName("Hippolay").Select(p => p.Id).ToHashSet();
             using var proc = Process.Start(new ProcessStartInfo
             {
                 FileName = "schtasks.exe",
@@ -97,7 +120,20 @@ internal static class Program
             });
             if (proc is null) return false;
             proc.WaitForExit(1500);
-            return proc.ExitCode == 0;
+            if (proc.ExitCode != 0) return false;
+
+            // Verify the elevated child process actually launched before exiting the starter process
+            for (int i = 0; i < 20; i++)
+            {
+                Thread.Sleep(120);
+                if (Process.GetProcessesByName("Hippolay").Any(p => !beforePids.Contains(p.Id)))
+                {
+                    return true;
+                }
+            }
+
+            Services.AppLogger.Info("HippoLayElevated task queued but no elevated process appeared; continuing in current process.");
+            return false;
         }
         catch
         {

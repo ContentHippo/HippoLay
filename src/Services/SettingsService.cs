@@ -349,24 +349,40 @@ public static class UpdateService
                     File.Copy(downloadPath, setupExe, overwrite: true);
                     int curPid = Environment.ProcessId;
                     string setupCmdPath = Path.Combine(tempDir, "run_setup.cmd");
+                    string pfExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Hippolay", "Hippolay.exe");
+                    string launchExe = File.Exists(pfExe) ? pfExe : currentExe;
+                    string logFile = Path.Combine(tempDir, "updater.log");
                     string setupScript =
                         "@echo off\r\n" +
+                        $"echo [%date% %time%] Waiting for PID {curPid} > \"{logFile}\"\r\n" +
+                        "set /a tries=0\r\n" +
                         ":waitloop\r\n" +
                         $"tasklist /FI \"PID eq {curPid}\" 2>NUL | find /I \"{curPid}\" >NUL\r\n" +
                         "if not errorlevel 1 (\r\n" +
+                        "  set /a tries+=1\r\n" +
+                        "  if %tries% GEQ 12 (\r\n" +
+                        $"    taskkill /F /PID {curPid} >NUL 2>&1\r\n" +
+                        "    goto runsetup\r\n" +
+                        "  )\r\n" +
                         "  timeout /t 1 /nobreak >NUL\r\n" +
                         "  goto waitloop\r\n" +
                         ")\r\n" +
-                        $"powershell -NoProfile -WindowStyle Hidden -Command \"Start-Process -FilePath '{setupExe.Replace("'", "''")}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/SUPPRESSMSGBOXES' -Verb RunAs -Wait\"\r\n" +
-                        $"start \"\" \"{currentExe}\"\r\n" +
+                        ":runsetup\r\n" +
+                        $"echo [%date% %time%] Running Setup >> \"{logFile}\"\r\n" +
+                        $"powershell -NoProfile -WindowStyle Hidden -Command \"try {{ $p = Start-Process -FilePath '{setupExe.Replace("'", "''")}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -Wait -PassThru; Add-Content '{logFile.Replace("'", "''")}' ('Setup Exit=' + $p.ExitCode) }} catch {{ Add-Content '{logFile.Replace("'", "''")}' ('Setup Err=' + $_) }}\"\r\n" +
+                        "timeout /t 1 /nobreak >NUL\r\n" +
+                        $"set \"TARGET={launchExe}\"\r\n" +
+                        $"if not exist \"%TARGET%\" set \"TARGET={currentExe}\"\r\n" +
+                        $"echo [%date% %time%] Launching %TARGET% >> \"{logFile}\"\r\n" +
+                        $"start \"\" \"%TARGET%\"\r\n" +
                         "del \"%~f0\"\r\n";
                     File.WriteAllText(setupCmdPath, setupScript);
                     Process.Start(new ProcessStartInfo
                     {
                         FileName = "cmd.exe",
                         Arguments = $"/C \"{setupCmdPath}\"",
-                        CreateNoWindow = true,
-                        UseShellExecute = false
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        UseShellExecute = true
                     });
                     requestAppExit();
                     return (true, "Launching installer and restarting...");
@@ -425,6 +441,12 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.2", "2026-12-18",
+        [
+            "Fixed LibreHardwareMonitor 0.9.7 startup crash on .NET 8 (ArgumentNullException in Mutexes.Open) by pinning net8-native 0.9.7-pre780 with full PawnIO AMD Ryzen & Intel support.",
+            "Fixed post-update app relaunch: hardened single-instance mutex wait, verified elevated Task Scheduler launch before exiting starter process, and detached updater script with logging.",
+            "Prevented redundant PawnIO re-installation when PawnIO service/driver is already present."
+        ]),
         new PatchNoteEntry("v2.11.1", "2026-12-18",
         [
             "Upgraded LibreHardwareMonitorLib to 0.9.7 + bundled signed PawnIO driver in Setup so AMD Ryzen & Intel CPU temps work on Windows 11 even when WinRing0 is blocked.",
