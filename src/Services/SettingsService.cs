@@ -135,7 +135,7 @@ public static class UpdateService
             return true;
         }
 
-        Match m = Regex.Match(trimmed, @"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/releases.*)?$", RegexOptions.IgnoreCase);
+        Match m = Regex.Match(trimmed, @"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/releases(?:/latest)?)?$", RegexOptions.IgnoreCase);
         if (m.Success)
         {
             ownerRepo = m.Groups[1].Value;
@@ -271,13 +271,12 @@ public static class UpdateService
 
         try
         {
-            string safeUrl = NormalizeDownloadUrl(downloadUrl);
-            if (string.IsNullOrEmpty(safeUrl))
+            if (!IsAllowedGitHubSource(downloadUrl))
             {
                 return (false, "Blocked: Updates are restricted to GitHub only.");
             }
 
-            using (var req = new HttpRequestMessage(HttpMethod.Get, safeUrl))
+            using (var req = new HttpRequestMessage(HttpMethod.Get, downloadUrl))
             {
                 req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.2");
                 using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -348,7 +347,7 @@ public static class UpdateService
             }
             else
             {
-                return (false, "Downloaded file is not a valid EXE or ZIP (check Drive link permissions).");
+                return (false, "Downloaded file is not a valid EXE or ZIP (check GitHub release asset).");
             }
 
             if (new FileInfo(newExePath).Length < 1024 * 1024)
@@ -398,6 +397,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.10.3", "2026-12-18",
+        [
+            "Fixed GitHub Release .exe download bug where /releases/download/ URLs were rewritten to API JSON."
+        ]),
         new PatchNoteEntry("v2.10.2", "2026-12-18",
         [
             "Locked auto-updater strictly to GitHub (github.com / api.github.com / githubusercontent.com) and blocked all non-GitHub update sources."
