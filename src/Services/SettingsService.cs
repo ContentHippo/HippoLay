@@ -518,6 +518,11 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.5", "2026-12-18",
+        [
+            "Fixed Inno Setup abort/vanish at 'Preparing to Install': removed conflicting AppMutex/RestartManager locks, removed /T tree-kill from taskkill, and removed protected-folder shortcut deletions.",
+            "Regenerated crisp HippoLay wizard_small.bmp top-right installer icon."
+        ]),
         new PatchNoteEntry("v2.11.4", "2026-12-18",
         [
             "Fixed giant RAM readout bug (e.g. 23953010000.0 GB) caused by LHM 0.9.7 changing SensorType.Data from GiB to Bytes; now prioritizes Win32 GlobalMemoryStatusEx and normalizes units."

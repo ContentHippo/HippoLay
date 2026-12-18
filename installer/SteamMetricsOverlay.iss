@@ -2,7 +2,7 @@
 ; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.4"
+#define MyAppVersion "2.11.5"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"
@@ -28,10 +28,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-AppMutex={#MyAppMutex}
-CloseApplications=yes
-CloseApplicationsFilter=*.exe
-RestartApplications=yes
+CloseApplications=no
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -84,12 +82,6 @@ Type: filesandordirs; Name: "{autopf32}\SteamMetricsOverlay"
 Type: filesandordirs; Name: "{autopf32}\Hippolay"
 Type: filesandordirs; Name: "{localappdata}\Programs\Hippolay"
 Type: filesandordirs; Name: "{localappdata}\Programs\SteamMetricsOverlay"
-Type: filesandordirs; Name: "{userprograms}\SteamMetricsOverlay"
-Type: filesandordirs; Name: "{commonprograms}\SteamMetricsOverlay"
-Type: files; Name: "{userdesktop}\SteamMetricsOverlay.lnk"
-Type: files; Name: "{commondesktop}\SteamMetricsOverlay.lnk"
-Type: files; Name: "{userstartup}\SteamMetricsOverlay.lnk"
-Type: files; Name: "{userstartup}\Hippolay.lnk"
 
 [Code]
 procedure InitializeWizard();
@@ -132,8 +124,8 @@ var
   ResultCode, I: Integer;
   TargetExe: String;
 begin
-  Exec('taskkill.exe', '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /T /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   TargetExe := ExpandConstant('{app}\{#MyAppExeName}');
   for I := 1 to 15 do
   begin
