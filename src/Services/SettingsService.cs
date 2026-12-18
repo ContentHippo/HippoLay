@@ -375,6 +375,8 @@ public static class UpdateService
                         $"if not exist \"%TARGET%\" set \"TARGET={currentExe}\"\r\n" +
                         $"echo [%date% %time%] Launching %TARGET% >> \"{logFile}\"\r\n" +
                         $"start \"\" \"%TARGET%\"\r\n" +
+                        "timeout /t 2 /nobreak >NUL\r\n" +
+                        $"del /F /Q \"{tempDir}\\payload.bin\" \"{tempDir}\\Hippolay-Setup.exe\" \"{tempDir}\\Hippolay.exe\" \"{tempDir}\\apply_update.cmd\" >NUL 2>&1\r\n" +
                         "del \"%~f0\"\r\n";
                     File.WriteAllText(setupCmdPath, setupScript);
                     Process.Start(new ProcessStartInfo
@@ -433,6 +435,81 @@ public static class UpdateService
             return (false, $"Update failed: {ex.Message}");
         }
     }
+
+    public static void CleanupStaleUpdateFiles()
+    {
+        try
+        {
+            Version curVer = CurrentVersion;
+            int myPid = Environment.ProcessId;
+            string currentDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\', '/');
+
+            // 1. Terminate any older-version running HippoLay / SteamMetricsOverlay instances
+            foreach (string procName in new[] { "Hippolay", "SteamMetricsOverlay" })
+            {
+                foreach (Process p in Process.GetProcessesByName(procName))
+                {
+                    try
+                    {
+                        if (p.Id == myPid) continue;
+                        string? exe = p.MainModule?.FileName;
+                        if (string.IsNullOrEmpty(exe)) continue;
+                        var fvi = FileVersionInfo.GetVersionInfo(exe);
+                        var procVer = new Version(Math.Max(0, fvi.FileMajorPart), Math.Max(0, fvi.FileMinorPart), Math.Max(0, fvi.FileBuildPart), 0);
+                        if (procVer < new Version(curVer.Major, curVer.Minor, curVer.Build, 0))
+                        {
+                            AppLogger.Info($"Terminating out-of-date instance {procName} v{procVer} (PID {p.Id})");
+                            p.Kill(entireProcessTree: true);
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+
+            // 2. Delete temporary update downloads & scripts in %TEMP%\HippoLayUpdate
+            string tempDir = Path.Combine(Path.GetTempPath(), "HippoLayUpdate");
+            if (Directory.Exists(tempDir))
+            {
+                foreach (string file in Directory.GetFiles(tempDir))
+                {
+                    string name = Path.GetFileName(file);
+                    if (name.Equals("updater.log", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).TotalSeconds > 20 ||
+                            name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                            name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+                        {
+                            File.Delete(file);
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            // 3. Remove legacy/duplicate install folders when not running from them
+            string[] legacyDirs =
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Hippolay"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SteamMetricsOverlay"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SteamMetricsOverlay"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "SteamMetricsOverlay"),
+            ];
+            foreach (string dir in legacyDirs)
+            {
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+                    string full = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                    if (full.Equals(currentDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    Directory.Delete(full, recursive: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
 }
 
 public sealed record PatchNoteEntry(string Version, string Date, string[] Notes);
@@ -441,6 +518,10 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.3", "2026-12-18",
+        [
+            "Updates now delete all out-of-date instances, legacy SteamMetricsOverlay folders/shortcuts, stale DLLs, and temporary %TEMP%\\HippoLayUpdate installers."
+        ]),
         new PatchNoteEntry("v2.11.2", "2026-12-18",
         [
             "Fixed LibreHardwareMonitor 0.9.7 startup crash on .NET 8 (ArgumentNullException in Mutexes.Open) by pinning net8-native 0.9.7-pre780 with full PawnIO AMD Ryzen & Intel support.",

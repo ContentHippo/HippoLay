@@ -2,7 +2,7 @@
 ; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.2"
+#define MyAppVersion "2.11.3"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"
@@ -72,6 +72,25 @@ Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""HippoLayElevated"""; Fla
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\SteamMetricsOverlay"
 
+[InstallDelete]
+; Remove out-of-date/legacy binaries, sidecar DLLs, and previous install locations
+Type: files; Name: "{app}\SteamMetricsOverlay.exe"
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\*.pdb"
+Type: files; Name: "{app}\*.deps.json"
+Type: files; Name: "{app}\*.runtimeconfig.json"
+Type: filesandordirs; Name: "{autopf}\SteamMetricsOverlay"
+Type: filesandordirs; Name: "{autopf32}\SteamMetricsOverlay"
+Type: filesandordirs; Name: "{autopf32}\Hippolay"
+Type: filesandordirs; Name: "{localappdata}\Programs\Hippolay"
+Type: filesandordirs; Name: "{localappdata}\Programs\SteamMetricsOverlay"
+Type: filesandordirs; Name: "{userprograms}\SteamMetricsOverlay"
+Type: filesandordirs; Name: "{commonprograms}\SteamMetricsOverlay"
+Type: files; Name: "{userdesktop}\SteamMetricsOverlay.lnk"
+Type: files; Name: "{commondesktop}\SteamMetricsOverlay.lnk"
+Type: files; Name: "{userstartup}\SteamMetricsOverlay.lnk"
+Type: files; Name: "{userstartup}\Hippolay.lnk"
+
 [Code]
 procedure InitializeWizard();
 var
@@ -114,6 +133,7 @@ var
   TargetExe: String;
 begin
   Exec('taskkill.exe', '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /T /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   TargetExe := ExpandConstant('{app}\{#MyAppExeName}');
   for I := 1 to 15 do
   begin

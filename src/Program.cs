@@ -42,6 +42,7 @@ internal static class Program
         }
 
         Services.AppLogger.Info($"HippoLay v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build} started (Admin={IsRunningAsAdministrator()})");
+        Services.UpdateService.CleanupStaleUpdateFiles();
 
         Mutex? mutex = null;
         bool createdNew = false;
