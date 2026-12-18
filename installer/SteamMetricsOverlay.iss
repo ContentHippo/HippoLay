@@ -2,7 +2,7 @@
 ; Produces: dist\SteamMetricsOverlay-Setup-1.0.0.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.11.0"
+#define MyAppVersion "2.11.1"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define MyAppMutex "Global\SteamMetricsOverlay_SingleInstance_Mutex"
@@ -46,6 +46,7 @@ Source: "{#PublishDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\Assets\app.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
 Source: "..\Assets\wizard_showcase.bmp"; Flags: dontcopy
+Source: "PawnIO_setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
@@ -53,6 +54,8 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+; Install signed PawnIO driver silently if not present (enables CPU/Mobo temps on Windows 11 when WinRing0 is blocked)
+Filename: "{tmp}\PawnIO_setup.exe"; Parameters: "-install -silent"; Flags: runhidden waituntilterminated skipifdoesntexist; Check: not PawnIOInstalled
 ; Grant Performance Log Users + one-time elevated launch task so CPU temps & ETW FPS work with zero UAC prompts
 Filename: "net.exe"; Parameters: "localgroup ""Performance Log Users"" ""{username}"" /add"; Flags: runhidden
 Filename: "schtasks.exe"; Parameters: "/Create /F /TN ""HippoLayElevated"" /TR ""\""{app}\{#MyAppExeName}\"" --elevated-hop"" /SC ONCE /ST 00:00 /RL HIGHEST /IT"; Flags: runhidden
@@ -94,7 +97,13 @@ begin
   DescLbl.Top := ShowcaseImg.Top + ShowcaseImg.Height + ScaleY(10);
   DescLbl.Width := ShowcasePage.SurfaceWidth;
   DescLbl.WordWrap := True;
-  DescLbl.Caption := 'Zero kernel bloat by default, Day & Dark mode Dashboard, interactive 16:9 HUD preview, and 1-click Google Drive updates.';
+  DescLbl.Caption := 'Zero kernel bloat by default, Day & Dark mode Dashboard, interactive 16:9 HUD preview, and 1-click remote updates.';
+end;
+
+function PawnIOInstalled(): Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
+         or FileExists(ExpandConstant('{autopf}\PawnIO\PawnIO.sys'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

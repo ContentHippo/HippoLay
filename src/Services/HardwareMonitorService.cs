@@ -101,6 +101,7 @@ public sealed class HardwareMonitorService : IDisposable
         }
 
         cpuTemp ??= ReadWindowsAcpiThermalZoneTemp();
+        cpuTemp ??= ReadHWiNfoAndWmiCpuTempFallback();
 
         if (cpuTemp is null && !_cpuDiagLogged)
         {
@@ -579,6 +580,57 @@ public sealed class HardwareMonitorService : IDisposable
             }
             return secondary;
         }
+    }
+
+    private static float? ReadHWiNfoAndWmiCpuTempFallback()
+    {
+        // 1. HWiNFO64 Shared/Gadget Registry values (if user runs HWiNFO64)
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\HWiNFO64\VSB");
+            if (key is not null)
+            {
+                string[] names = key.GetValueNames();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (!names[i].StartsWith("Label", StringComparison.OrdinalIgnoreCase)) continue;
+                    string? lbl = key.GetValue(names[i])?.ToString();
+                    if (string.IsNullOrWhiteSpace(lbl)) continue;
+                    if (lbl.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
+                        lbl.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
+                        lbl.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
+                        lbl.Contains("Package", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string idx = names[i]["Label".Length..];
+                        string? raw = key.GetValue("ValueRaw" + idx)?.ToString() ?? key.GetValue("Value" + idx)?.ToString();
+                        if (!string.IsNullOrWhiteSpace(raw) &&
+                            float.TryParse(raw.Split(' ')[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v) &&
+                            v is > 10f and < 115f)
+                        {
+                            return v;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // 2. WMI root\WMI MSAcpi_ThermalZoneTemperature (universal ACPI fallback)
+        try
+        {
+            using var searcher = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+            foreach (System.Management.ManagementObject obj in searcher.Get())
+            {
+                if (obj["CurrentTemperature"] is uint dk && dk > 2732)
+                {
+                    float c = (dk - 2732f) / 10f;
+                    if (c is > 10f and < 115f) return c;
+                }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private void LogCpuDiagnosticsOnce()

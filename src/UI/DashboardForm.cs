@@ -544,7 +544,7 @@ public sealed class DashboardForm : Form
         DrawRadialGlow(g, -60, -60, (int)(size.Width * 0.55), (int)(size.Height * 0.55), Color.FromArgb(20, palette.Primary));
         DrawRadialGlow(g, (int)(size.Width * 0.55), (int)(size.Height * 0.45), (int)(size.Width * 0.55), (int)(size.Height * 0.65), Color.FromArgb(14, palette.Secondary));
 
-        using (var border = new Pen(Color.FromArgb(40, 255, 255, 255), 1f))
+        using (var border = new Pen(_settings.IsDayMode ? Color.FromArgb(202, 214, 228) : Color.FromArgb(40, 255, 255, 255), 1f))
         {
             g.DrawRectangle(border, 0, 0, size.Width - 1, size.Height - 1);
         }
@@ -1276,16 +1276,25 @@ public sealed class DashboardForm : Form
         string ramGb = _metrics.RamUsedGb.HasValue
             ? $"{_metrics.RamUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)} GB"
             : "N/A";
-        float valSize = Math.Clamp(Math.Min(rect.Height * 0.23f, rect.Width * 0.15f), 19f, 36f);
+        float valSize = Math.Clamp(Math.Min(rect.Height * 0.22f, rect.Width * 0.15f), 17f, rect.Height < 120 ? 22f : 36f);
         using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
-        float heroY = rect.Top + Px(34);
+        float heroY = rect.Top + (rect.Height < 120 ? Px(28) : Px(34));
         g.DrawString(ramGb, valFont, TextMainBrush, rect.Left + 14, heroY, StringFormat.GenericTypographic);
 
-        float subY = heroY + valFont.Height + 2;
-        if (_metrics.RamTotalGb.HasValue && subY + Px(14) <= rect.Bottom - 32)
+        if (_metrics.RamTotalGb.HasValue)
         {
             using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
-            g.DrawString($"OF {_metrics.RamTotalGb.Value:0} GB ({_settings.RamFormat})", subFont, mutedBrush, rect.Left + 16, subY, StringFormat.GenericTypographic);
+            string subStr = $"OF {_metrics.RamTotalGb.Value:0} GB ({_settings.RamFormat})";
+            float subY = heroY + valFont.Height + 2;
+            if (rect.Height < 120)
+            {
+                SizeF valSz = g.MeasureString(ramGb, valFont, 300, StringFormat.GenericTypographic);
+                g.DrawString(subStr, subFont, mutedBrush, rect.Left + 22 + valSz.Width, heroY + (valFont.Height - subFont.Height) * 0.65f, StringFormat.GenericTypographic);
+            }
+            else if (subY + Px(14) <= rect.Bottom - 38)
+            {
+                g.DrawString(subStr, subFont, mutedBrush, rect.Left + 16, subY, StringFormat.GenericTypographic);
+            }
         }
 
         DrawMetricLoadBar(g, rect, "USED", _metrics.RamUsagePct, _metrics.RamUsagePct ?? 0f, palette.Primary);
@@ -1439,14 +1448,25 @@ public sealed class DashboardForm : Form
         bool hov = rect.Contains(_mousePos);
 
         using var path = CreateRoundedRect(rect, 10f);
-        using var bg = new SolidBrush(isOn ? Color.FromArgb(hov ? 70 : 42, accent) : Color.FromArgb(hov ? 34 : 20, 255, 255, 255));
+        Color pillBg = _settings.IsDayMode
+            ? (isOn ? Color.FromArgb(hov ? 60 : 38, accent) : Color.FromArgb(hov ? 226 : 236, 232, 240))
+            : (isOn ? Color.FromArgb(hov ? 70 : 42, accent) : Color.FromArgb(hov ? 34 : 20, 255, 255, 255));
+        using var bg = new SolidBrush(pillBg);
         g.FillPath(bg, path);
+        if (_settings.IsDayMode)
+        {
+            using var pRim = new Pen(isOn ? Color.FromArgb(110, accent) : Color.FromArgb(195, 206, 220), 1f);
+            g.DrawPath(pRim, path);
+        }
 
         using var dot = new SolidBrush(isOn ? accent : Color.FromArgb(100, 112, 130));
         g.FillEllipse(dot, rect.Left + 7, rect.Top + 7, 6, 6);
 
         using var font = new Font("Arial", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var txt = new SolidBrush(isOn ? Color.White : Color.FromArgb(145, 158, 175));
+        Color txtCol = _settings.IsDayMode
+            ? (isOn ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 88, 102, 122))
+            : (isOn ? Color.White : Color.FromArgb(145, 158, 175));
+        using var txt = new SolidBrush(txtCol);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString("HUD", font, txt, new RectangleF(rect.Left + 17, rect.Top, rect.Width - 20, rect.Height), sf);
     }

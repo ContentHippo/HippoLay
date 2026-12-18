@@ -425,6 +425,12 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.11.1", "2026-12-18",
+        [
+            "Upgraded LibreHardwareMonitorLib to 0.9.7 + bundled signed PawnIO driver in Setup so AMD Ryzen & Intel CPU temps work on Windows 11 even when WinRing0 is blocked.",
+            "Added HWiNFO64 registry & WMI MSAcpi_ThermalZoneTemperature fallbacks for broader hardware compatibility.",
+            "Fixed Day Mode contrast on HUD pills/card borders and fixed RAM card value/label spacing in compact layouts."
+        ]),
         new PatchNoteEntry("v2.11.0", "2026-12-18",
         [
             "Overkill Hybrid Custom UI: chamfered cyber-glass cards, circular Frame-Time ring, GPU thermal arc gauge, CPU load ring, 24-segment LED load bars, and 2x supersampled sprites.",
