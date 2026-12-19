@@ -526,6 +526,13 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.13.0", "2026-12-19",
+        [
+            "Pro Telemetry & In-Game Frame-Time Graph: added 0.1% Low FPS, live RTSS-style ms frametime graph on in-game HUD, GPU VRAM/Watts/Clock/Fan %, CPU Watts/Clock, Post-Game Match Recap banner, and 1-click Shareable Benchmark Card PNG.",
+            "Sonar-Style Multi-App Audio Mixer & Universal Media: independent volume sliders for Music, Active Game, Discord, and Browser + global Microphone Mute hotkey/indicator + track detection for Spotify, YouTube Music, Apple Music, Tidal, and VLC.",
+            "Gaming QOL & Crosshair Editor Pro: Auto Game-Boost (background RAM trim & launcher helper priority throttle), in-game Stopwatch/Timer, Custom Hotkey Rebinder, and Crosshair Pro (T-Shape, gap, thickness, center dot, outline, shareable HLX codes).",
+            "Dashboard Layout Upgrades: 56px Mini-Bar Dock Mode, drag-and-drop / clickable Bento card reordering, and 15s low-impact SSD Free Space & Temperature widget."
+        ]),
         new PatchNoteEntry("v2.12.2", "2026-12-18",
         [
             "Zero-Lock Installer & Updater Fix (Code 32): fixed PrepareToInstall to invoke {sys}\\taskkill.exe via full system path, added NTFS .old rename-aside fallback when replacing locked executables, and added fast 1.2s exit watchdog on update."

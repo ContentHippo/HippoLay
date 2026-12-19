@@ -61,7 +61,16 @@ public enum CrosshairStyle
     Dot,
     Cross,
     CircleDot,
-    Chevron
+    Chevron,
+    TShape
+}
+
+public enum AudioMixerChannel
+{
+    Music = 0,
+    Game = 1,
+    Discord = 2,
+    Browser = 3
 }
 
 public readonly record struct DashboardPalette(
@@ -90,6 +99,12 @@ public sealed class OverlaySettings
     public bool ShowClockInOverlay { get; set; } = false;
     public bool ShowFrameTimeInOverlay { get; set; } = false;
     public bool ShowOnePctLowInOverlay { get; set; } = false;
+    public bool ShowPointOnePctLowInOverlay { get; set; } = false;
+    public bool ShowOverlayFrameGraph { get; set; } = false;
+    public bool ShowVramInOverlay { get; set; } = false;
+    public bool ShowPowerInOverlay { get; set; } = false;
+    public bool ShowMicMuteInOverlay { get; set; } = false;
+    public bool ShowStopwatchInOverlay { get; set; } = false;
     public bool ShowNetworkInOverlay { get; set; } = false;
     public bool OverlayPillBackground { get; set; } = false;
     public bool OverlayTextOutline { get; set; } = true;
@@ -121,6 +136,9 @@ public sealed class OverlaySettings
     public bool WidgetFpsStatsEnabled { get; set; } = true;
     public bool WidgetSpotifyEnabled { get; set; } = true;
     public bool WidgetNetworkEnabled { get; set; } = false;
+    public bool WidgetStorageEnabled { get; set; } = false;
+    public bool MiniBarDockMode { get; set; } = false;
+    public List<int> DashboardCardOrder { get; set; } = [0, 1, 2, 3];
 
     public bool IsDayMode { get; set; } = false;
     public bool AutoUpdateEnabled { get; set; } = true;
@@ -130,6 +148,8 @@ public sealed class OverlaySettings
     public bool SafeAntiCheatMode { get; set; } = false;
 
     public bool AutoPowerPlanEnabled { get; set; } = false;
+    public bool AutoGameBoostEnabled { get; set; } = false;
+    public bool ShowMatchRecapOnExit { get; set; } = true;
     public bool ThermalAlertsEnabled { get; set; } = false;
     public int ThermalAlertThresholdC { get; set; } = 85;
     public bool BenchmarkLoggingEnabled { get; set; } = false;
@@ -141,6 +161,18 @@ public sealed class OverlaySettings
     public CrosshairStyle CrosshairStyle { get; set; } = CrosshairStyle.Cross;
     public int CrosshairColorArgb { get; set; } = Color.FromArgb(255, 0, 255, 110).ToArgb();
     public int CrosshairSizePx { get; set; } = 12;
+    public int CrosshairGapPx { get; set; } = 3;
+    public int CrosshairThicknessPx { get; set; } = 2;
+    public bool CrosshairCenterDot { get; set; } = false;
+    public bool CrosshairOutline { get; set; } = true;
+
+    public int HotkeyToggleColor { get; set; } = 0x30078;          // Ctrl+Shift+F9
+    public int HotkeyToggleHud { get; set; } = 0x30079;            // Ctrl+Shift+F10
+    public int HotkeyCycleCorner { get; set; } = 0x3007A;          // Ctrl+Shift+F11
+    public int HotkeyToggleDashboard { get; set; } = 0x3007B;      // Ctrl+Shift+F12
+    public int HotkeyScreenshot { get; set; } = 0x30077;           // Ctrl+Shift+F8
+    public int HotkeyMicMute { get; set; } = 0x3004D;              // Ctrl+Shift+M
+    public int HotkeyStopwatch { get; set; } = 0x30054;            // Ctrl+Shift+T
 
     public List<string> SpotifyQuickPicks { get; set; } =
     [

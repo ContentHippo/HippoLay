@@ -30,6 +30,11 @@ public sealed class HardwareMonitorService : IDisposable
     private bool _isIntegratedGpu;
     private string? _gpuName;
     private string? _cpuName;
+    private long _lastStoragePollTick = -60000;
+    private float? _cachedSsdTempC;
+    private float? _cachedDriveFreeGb;
+    private float? _cachedDriveTotalGb;
+    private string? _cachedDriveLabel;
     private bool _opened;
     private bool _disposed;
     private bool _cpuDiagLogged;
@@ -44,7 +49,7 @@ public sealed class HardwareMonitorService : IDisposable
             IsMotherboardEnabled = !safeAntiCheatMode,
             IsControllerEnabled = false,
             IsNetworkEnabled = false,
-            IsStorageEnabled = false
+            IsStorageEnabled = !safeAntiCheatMode
         };
 
         try
@@ -64,11 +69,22 @@ public sealed class HardwareMonitorService : IDisposable
     {
         float? cpuTemp = null;
         float? cpuLoad = null;
+        float? cpuPowerW = null;
+        float? cpuClockMhz = null;
         float? gpuTemp = null;
         float? gpuLoad = null;
+        float? gpuVramUsedGb = null;
+        float? gpuVramTotalGb = null;
+        float? gpuPowerW = null;
+        float? gpuClockMhz = null;
+        float? gpuFanPct = null;
         float? ramUsedGb = null;
         float? ramTotalGb = null;
         float? ramLoadPct = null;
+
+        long nowTick = Environment.TickCount64;
+        bool pollStorageNow = (nowTick - _lastStoragePollTick) >= 15000;
+        if (pollStorageNow) _lastStoragePollTick = nowTick;
 
         lock (_sync)
         {
@@ -81,17 +97,27 @@ public sealed class HardwareMonitorService : IDisposable
             {
                 try
                 {
+                    _visitor.IncludeStorage = pollStorageNow;
                     _computer.Accept(_visitor);
 
-                    ReadCpuSensors(out cpuTemp, out cpuLoad);
-                    ReadBestGpuSensors(out gpuTemp, out gpuLoad);
+                    ReadCpuSensors(out cpuTemp, out cpuLoad, out cpuPowerW, out cpuClockMhz);
+                    ReadBestGpuSensors(out gpuTemp, out gpuLoad, out gpuVramUsedGb, out gpuVramTotalGb, out gpuPowerW, out gpuClockMhz, out gpuFanPct);
                     ReadMemorySensors(out ramUsedGb, out ramTotalGb, out ramLoadPct);
+                    if (pollStorageNow)
+                    {
+                        ReadStorageTempLocked();
+                    }
                 }
                 catch
                 {
                     // Continue gracefully; Win32 fallback still supplies RAM
                 }
             }
+        }
+
+        if (pollStorageNow || _cachedDriveTotalGb is null)
+        {
+            RefreshDriveSpaceCache();
         }
 
         // Fallbacks when WinRing0 / kernel sensor driver is blocked (e.g. Windows 11 HVCI)
@@ -145,7 +171,18 @@ public sealed class HardwareMonitorService : IDisposable
             NetUpMbps: upMbps,
             IsIntegratedGpu: isIgpu,
             GpuName: _gpuName,
-            CpuName: _cpuName
+            CpuName: _cpuName,
+            GpuVramUsedGb: gpuVramUsedGb,
+            GpuVramTotalGb: gpuVramTotalGb,
+            GpuPowerW: gpuPowerW,
+            GpuClockMhz: gpuClockMhz,
+            GpuFanPct: gpuFanPct,
+            CpuPowerW: cpuPowerW,
+            CpuClockMhz: cpuClockMhz,
+            SsdTempC: _cachedSsdTempC,
+            DriveFreeGb: _cachedDriveFreeGb,
+            DriveTotalGb: _cachedDriveTotalGb,
+            DriveLabel: _cachedDriveLabel
         );
     }
 
@@ -209,10 +246,12 @@ public sealed class HardwareMonitorService : IDisposable
         pingMs = _cachedPingMs;
     }
 
-    private void ReadCpuSensors(out float? tempC, out float? loadPct)
+    private void ReadCpuSensors(out float? tempC, out float? loadPct, out float? powerW, out float? clockMhz)
     {
         tempC = null;
         loadPct = null;
+        powerW = null;
+        clockMhz = null;
 
         IHardware? cpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
         if (cpu is null)
@@ -277,12 +316,46 @@ public sealed class HardwareMonitorService : IDisposable
                 tempC = coreTemps.Max();
             }
         }
+
+        string[] preferredCpuPower = ["CPU Package", "Package", "CPU PPT", "Cores (SMU)"];
+        foreach (string name in preferredCpuPower)
+        {
+            ISensor? p = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Power &&
+                s.Value is > 0.5f and < 1200f &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (p?.Value is float pw) { powerW = pw; break; }
+        }
+        powerW ??= sensors.FirstOrDefault(s => s.SensorType == SensorType.Power && s.Value is > 0.5f and < 1200f)?.Value;
+
+        var coreClocks = sensors
+            .Where(s => s.SensorType == SensorType.Clock &&
+                        s.Value is > 200f and < 9500f &&
+                        !s.Name.Contains("Bus", StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.Value!.Value)
+            .ToList();
+        if (coreClocks.Count > 0)
+        {
+            clockMhz = coreClocks.Max();
+        }
     }
 
-    private void ReadBestGpuSensors(out float? tempC, out float? loadPct)
+    private void ReadBestGpuSensors(
+        out float? tempC,
+        out float? loadPct,
+        out float? vramUsedGb,
+        out float? vramTotalGb,
+        out float? powerW,
+        out float? clockMhz,
+        out float? fanPct)
     {
         tempC = null;
         loadPct = null;
+        vramUsedGb = null;
+        vramTotalGb = null;
+        powerW = null;
+        clockMhz = null;
+        fanPct = null;
 
         var gpus = _computer.Hardware
             .Where(h => h.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)
@@ -299,7 +372,7 @@ public sealed class HardwareMonitorService : IDisposable
 
         foreach (IHardware gpu in gpus)
         {
-            ReadSingleGpuSensors(gpu, out float? t, out float? l);
+            ReadSingleGpuSensors(gpu, out float? t, out float? l, out float? vu, out float? vt, out float? pw, out float? clk, out float? fan);
             bool isDiscrete = IsDiscreteGpu(gpu);
             float discreteBonus = isDiscrete ? 1000f : 0f;
             float activeScore = discreteBonus + (l ?? 0f) + (t.HasValue ? 10f : 0f);
@@ -309,6 +382,11 @@ public sealed class HardwareMonitorService : IDisposable
                 bestGpu = gpu;
                 tempC = t;
                 loadPct = l;
+                vramUsedGb = vu;
+                vramTotalGb = vt;
+                powerW = pw;
+                clockMhz = clk;
+                fanPct = fan;
             }
         }
 
@@ -389,10 +467,23 @@ public sealed class HardwareMonitorService : IDisposable
         return false;
     }
 
-    private static void ReadSingleGpuSensors(IHardware gpu, out float? tempC, out float? loadPct)
+    private static void ReadSingleGpuSensors(
+        IHardware gpu,
+        out float? tempC,
+        out float? loadPct,
+        out float? vramUsedGb,
+        out float? vramTotalGb,
+        out float? powerW,
+        out float? clockMhz,
+        out float? fanPct)
     {
         tempC = null;
         loadPct = null;
+        vramUsedGb = null;
+        vramTotalGb = null;
+        powerW = null;
+        clockMhz = null;
+        fanPct = null;
 
         List<ISensor> sensors = EnumerateAllSensors(gpu).ToList();
 
@@ -442,6 +533,90 @@ public sealed class HardwareMonitorService : IDisposable
         loadPct ??= sensors
             .FirstOrDefault(s => s.SensorType == SensorType.Load && s.Value.HasValue)
             ?.Value;
+
+        static float VramToGiB(float val) =>
+            val > 1_048_576f ? val / (1024f * 1024f * 1024f) :
+            val > 256f ? val / 1024f :
+            val;
+
+        string[] vramUsedNames = ["GPU Memory Used", "D3D Dedicated Memory Used"];
+        foreach (string name in vramUsedNames)
+        {
+            ISensor? m = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Data &&
+                s.Value is > 0f &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (m?.Value is float mv)
+            {
+                vramUsedGb = VramToGiB(mv);
+                break;
+            }
+        }
+
+        ISensor? vtSensor = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Data &&
+            s.Value is > 0f &&
+            s.Name.Equals("GPU Memory Total", StringComparison.OrdinalIgnoreCase));
+        if (vtSensor?.Value is float tv)
+        {
+            vramTotalGb = VramToGiB(tv);
+        }
+
+        string[] gpuPowerNames = ["GPU Package", "GPU Power", "GPU Total", "GPU Core", "GPU Board Power"];
+        foreach (string name in gpuPowerNames)
+        {
+            ISensor? p = sensors.FirstOrDefault(s =>
+                s.SensorType == SensorType.Power &&
+                s.Value is > 0.5f and < 2000f &&
+                s.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (p?.Value is float pw) { powerW = pw; break; }
+        }
+        powerW ??= sensors.FirstOrDefault(s => s.SensorType == SensorType.Power && s.Value is > 0.5f and < 2000f)?.Value;
+
+        clockMhz = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Clock &&
+            s.Value is > 50f and < 6000f &&
+            s.Name.Equals("GPU Core", StringComparison.OrdinalIgnoreCase))?.Value;
+
+        fanPct = sensors.FirstOrDefault(s =>
+            s.SensorType == SensorType.Control &&
+            s.Value is >= 0f and <= 100f &&
+            s.Name.Contains("Fan", StringComparison.OrdinalIgnoreCase))?.Value;
+    }
+
+    private void ReadStorageTempLocked()
+    {
+        float? bestTemp = null;
+        foreach (IHardware hw in _computer.Hardware)
+        {
+            if (hw.HardwareType != HardwareType.Storage) continue;
+            foreach (ISensor s in EnumerateAllSensors(hw))
+            {
+                if (s.SensorType == SensorType.Temperature && s.Value is > 0f and < 120f)
+                {
+                    bestTemp = s.Value.Value;
+                    break;
+                }
+            }
+            if (bestTemp.HasValue) break;
+        }
+        _cachedSsdTempC = bestTemp;
+    }
+
+    private void RefreshDriveSpaceCache()
+    {
+        try
+        {
+            string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+            var di = new DriveInfo(sysRoot);
+            if (di.IsReady && di.TotalSize > 0)
+            {
+                _cachedDriveFreeGb = (float)(di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0));
+                _cachedDriveTotalGb = (float)(di.TotalSize / (1024.0 * 1024.0 * 1024.0));
+                _cachedDriveLabel = sysRoot.TrimEnd('\\');
+            }
+        }
+        catch { }
     }
 
     private void ReadMemorySensors(out float? usedGb, out float? totalGb, out float? loadPct)
@@ -894,10 +1069,17 @@ public sealed class HardwareMonitorService : IDisposable
 
     private sealed class UpdateVisitor : IVisitor
     {
+        public bool IncludeStorage { get; set; } = true;
+
         public void VisitComputer(IComputer computer) => computer.Traverse(this);
 
         public void VisitHardware(IHardware hardware)
         {
+            if (hardware.HardwareType == HardwareType.Storage && !IncludeStorage)
+            {
+                return;
+            }
+
             hardware.Update();
             foreach (IHardware subHardware in hardware.SubHardware)
             {
@@ -924,5 +1106,16 @@ public readonly record struct HardwareSnapshot(
     float? NetUpMbps,
     bool IsIntegratedGpu,
     string? GpuName = null,
-    string? CpuName = null
+    string? CpuName = null,
+    float? GpuVramUsedGb = null,
+    float? GpuVramTotalGb = null,
+    float? GpuPowerW = null,
+    float? GpuClockMhz = null,
+    float? GpuFanPct = null,
+    float? CpuPowerW = null,
+    float? CpuClockMhz = null,
+    float? SsdTempC = null,
+    float? DriveFreeGb = null,
+    float? DriveTotalGb = null,
+    string? DriveLabel = null
 );

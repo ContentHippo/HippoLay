@@ -13,11 +13,14 @@ public static class AudioCueService
     private static readonly Lazy<byte[]> GameHookWav = new(() => BuildToneWav([(523.25, 45, 0.11), (659.25, 65, 0.13)]));
     private static readonly Lazy<byte[]> ShutterWav = new(() => BuildToneWav([(1180.0, 18, 0.11), (860.0, 26, 0.09)]));
     private static readonly Lazy<byte[]> AlertWav = new(() => BuildToneWav([(880.0, 55, 0.14), (0.0, 35, 0.0), (880.0, 65, 0.14)]));
+    private static readonly Lazy<byte[]> MicMuteWav = new(() => BuildToneWav([(540.0, 40, 0.12), (380.0, 55, 0.13)]));
+    private static readonly Lazy<byte[]> MicUnmuteWav = new(() => BuildToneWav([(480.0, 35, 0.11), (720.0, 50, 0.13)]));
 
     public static void PlayClick(bool enabled) { if (enabled) PlayAsync(ClickWav.Value); }
     public static void PlayGameHooked(bool enabled) { if (enabled) PlayAsync(GameHookWav.Value); }
     public static void PlayScreenshot(bool enabled) { if (enabled) PlayAsync(ShutterWav.Value); }
     public static void PlayThermalAlert(bool enabled) { if (enabled) PlayAsync(AlertWav.Value); }
+    public static void PlayMicToggle(bool enabled, bool nowMuted) { if (enabled) PlayAsync(nowMuted ? MicMuteWav.Value : MicUnmuteWav.Value); }
 
     private static void PlayAsync(byte[] wav)
     {

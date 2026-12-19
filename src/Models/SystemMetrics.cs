@@ -19,5 +19,18 @@ public readonly record struct SystemMetrics(
     string? GpuName = null,
     string? CpuName = null,
     int? OnePctLowFps = null,
-    float? FrameTimeMs = null
+    float? FrameTimeMs = null,
+    int? PointOnePctLowFps = null,
+    float? GpuVramUsedGb = null,
+    float? GpuVramTotalGb = null,
+    float? GpuPowerW = null,
+    float? GpuClockMhz = null,
+    float? GpuFanPct = null,
+    float? CpuPowerW = null,
+    float? CpuClockMhz = null,
+    float? SsdTempC = null,
+    float? DriveFreeGb = null,
+    float? DriveTotalGb = null,
+    string? DriveLabel = null,
+    bool IsMicMuted = false
 );

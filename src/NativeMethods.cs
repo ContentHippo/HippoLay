@@ -333,6 +333,308 @@ internal static class SpotifyAudioMixer
         catch { return false; }
     }
 
+    public static bool TryGetMicState(out float volume01, out bool isMuted)
+    {
+        float vol = 1f;
+        bool muted = false;
+        try
+        {
+            bool ok = WithCaptureEndpointVolume(2 /* eCommunications */, ep =>
+            {
+                if (ep.GetMasterVolumeLevelScalar(out float v) == 0 && ep.GetMute(out bool m) == 0)
+                {
+                    vol = v;
+                    muted = m;
+                    return true;
+                }
+                return false;
+            });
+            if (!ok)
+            {
+                ok = WithCaptureEndpointVolume(0 /* eConsole */, ep =>
+                {
+                    if (ep.GetMasterVolumeLevelScalar(out float v) == 0 && ep.GetMute(out bool m) == 0)
+                    {
+                        vol = v;
+                        muted = m;
+                        return true;
+                    }
+                    return false;
+                });
+            }
+            volume01 = vol;
+            isMuted = muted;
+            return ok;
+        }
+        catch
+        {
+            volume01 = 1f;
+            isMuted = false;
+            return false;
+        }
+    }
+
+    public static bool ToggleMicMute(out bool nowMuted)
+    {
+        nowMuted = false;
+        if (!TryGetMicState(out _, out bool currentlyMuted)) return false;
+        bool targetMute = !currentlyMuted;
+        nowMuted = targetMute;
+        try
+        {
+            Guid ctx = Guid.Empty;
+            bool ok1 = WithCaptureEndpointVolume(0 /* eConsole */, ep => ep.SetMute(targetMute, ref ctx) == 0);
+            bool ok2 = WithCaptureEndpointVolume(2 /* eCommunications */, ep => ep.SetMute(targetMute, ref ctx) == 0);
+            return ok1 || ok2;
+        }
+        catch { return false; }
+    }
+
+    private static bool WithCaptureEndpointVolume(int role, Func<IAudioEndpointVolume, bool> fn)
+    {
+        Type? enumType = Type.GetTypeFromCLSID(ClsidMmDeviceEnumerator);
+        if (enumType is null) return false;
+        object? enumObj = Activator.CreateInstance(enumType);
+        if (enumObj is not IMMDeviceEnumerator enumerator) return false;
+        try
+        {
+            if (enumerator.GetDefaultAudioEndpoint(1 /* eCapture */, role, out IMMDevice device) != 0 || device is null) return false;
+            try
+            {
+                Guid iid = IidIAudioEndpointVolume;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out object epObj) != 0 || epObj is not IAudioEndpointVolume ep) return false;
+                try { return fn(ep); }
+                finally { Marshal.ReleaseComObject(ep); }
+            }
+            finally { Marshal.ReleaseComObject(device); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
+    private static readonly string[] MusicApps = ["Spotify", "TIDAL", "AppleMusic", "MusicBee", "foobar2000", "vlc", "mpc-hc64"];
+    private static readonly string[] DiscordApps = ["Discord", "DiscordPTB", "DiscordCanary"];
+    private static readonly string[] BrowserApps = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi"];
+
+    public static bool TryGetChannelVolume(Models.AudioMixerChannel channel, string? activeGameExe, out float volume01, out bool isMuted)
+    {
+        volume01 = 1f;
+        isMuted = false;
+        HashSet<uint> pids = GetChannelPids(channel, activeGameExe);
+        if (pids.Count == 0) return false;
+
+        bool found = false;
+        float foundVol = 1f;
+        bool foundMute = false;
+        ForEachSessionVolume(pids, includeCommEndpoint: channel == Models.AudioMixerChannel.Discord, vol =>
+        {
+            if (vol.GetMasterVolume(out float v) == 0 && vol.GetMute(out bool m) == 0)
+            {
+                foundVol = v;
+                foundMute = m;
+                found = true;
+            }
+        });
+        volume01 = foundVol;
+        isMuted = foundMute;
+        return found;
+    }
+
+    public static bool SetChannelVolume(Models.AudioMixerChannel channel, string? activeGameExe, float volume01)
+    {
+        HashSet<uint> pids = GetChannelPids(channel, activeGameExe);
+        if (pids.Count == 0) return false;
+        float clamped = Math.Clamp(volume01, 0f, 1f);
+        bool anySet = false;
+        Guid ctx = Guid.Empty;
+        ForEachSessionVolume(pids, includeCommEndpoint: channel == Models.AudioMixerChannel.Discord, vol =>
+        {
+            if (vol.SetMasterVolume(clamped, ref ctx) == 0) anySet = true;
+        });
+        return anySet;
+    }
+
+    public static bool ToggleChannelMute(Models.AudioMixerChannel channel, string? activeGameExe)
+    {
+        if (!TryGetChannelVolume(channel, activeGameExe, out _, out bool muted)) return false;
+        HashSet<uint> pids = GetChannelPids(channel, activeGameExe);
+        if (pids.Count == 0) return false;
+        bool anySet = false;
+        Guid ctx = Guid.Empty;
+        ForEachSessionVolume(pids, includeCommEndpoint: channel == Models.AudioMixerChannel.Discord, vol =>
+        {
+            if (vol.SetMute(!muted, ref ctx) == 0) anySet = true;
+        });
+        return anySet;
+    }
+
+    public static (string SourceLabel, string TrackTitle, bool IsPlaying) QueryActiveMediaTrack()
+    {
+        // 1. Dedicated desktop music/media players
+        (string Exe, string Label, string[] IdleTitles, string? StripSuffix)[] players =
+        [
+            ("Spotify", "SPOTIFY", ["Spotify", "Spotify Free", "Spotify Premium"], null),
+            ("AppleMusic", "APPLE MUSIC", ["Apple Music"], null),
+            ("TIDAL", "TIDAL", ["TIDAL"], null),
+            ("MusicBee", "MUSICBEE", ["MusicBee"], " - MusicBee"),
+            ("foobar2000", "FOOBAR2000", ["foobar2000"], null),
+            ("vlc", "VLC MEDIA", ["VLC media player"], " - VLC media player"),
+            ("mpc-hc64", "MPC-HC", ["Media Player Classic"], null)
+        ];
+
+        string? fallbackSource = null;
+        foreach (var pl in players)
+        {
+            foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName(pl.Exe))
+            {
+                try
+                {
+                    string title = p.MainWindowTitle?.Trim() ?? string.Empty;
+                    if (title.Length == 0) continue;
+                    fallbackSource ??= pl.Label;
+
+                    bool isIdle = false;
+                    foreach (string idle in pl.IdleTitles)
+                    {
+                        if (title.Equals(idle, StringComparison.OrdinalIgnoreCase)) { isIdle = true; break; }
+                    }
+                    if (isIdle) continue;
+
+                    if (pl.StripSuffix is not null && title.EndsWith(pl.StripSuffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        title = title[..^pl.StripSuffix.Length].Trim();
+                    }
+                    if (title.Length > 0)
+                    {
+                        return (pl.Label, title, true);
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+
+        // 2. Web media players inside active browser windows (YouTube Music, SoundCloud, Spotify Web)
+        (string Marker, string Label)[] webMarkers =
+        [
+            (" - YouTube Music", "YOUTUBE MUSIC"),
+            (" - YouTube", "YOUTUBE"),
+            (" | Spotify", "SPOTIFY WEB"),
+            (" - SoundCloud", "SOUNDCLOUD")
+        ];
+
+        foreach (string br in BrowserApps)
+        {
+            foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName(br))
+            {
+                try
+                {
+                    string title = p.MainWindowTitle?.Trim() ?? string.Empty;
+                    if (title.Length == 0) continue;
+                    foreach (var wm in webMarkers)
+                    {
+                        int idx = title.IndexOf(wm.Marker, StringComparison.OrdinalIgnoreCase);
+                        if (idx > 0)
+                        {
+                            string clean = title[..idx].Trim();
+                            if (clean.Length > 0) return (wm.Label, clean, true);
+                        }
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+
+        return fallbackSource is not null
+            ? (fallbackSource, "Paused", false)
+            : ("MEDIA DECK", "Play Spotify, YT Music, Apple Music, or VLC", false);
+    }
+
+    private static HashSet<uint> GetChannelPids(Models.AudioMixerChannel channel, string? activeGameExe)
+    {
+        var pids = new HashSet<uint>();
+        if (channel == Models.AudioMixerChannel.Game)
+        {
+            if (string.IsNullOrWhiteSpace(activeGameExe)) return pids;
+            string baseName = Path.GetFileNameWithoutExtension(activeGameExe);
+            if (string.IsNullOrWhiteSpace(baseName)) return pids;
+            AddPidsByName(pids, baseName);
+            return pids;
+        }
+
+        string[] targets = channel switch
+        {
+            Models.AudioMixerChannel.Discord => DiscordApps,
+            Models.AudioMixerChannel.Browser => BrowserApps,
+            _ => MusicApps
+        };
+        foreach (string name in targets) AddPidsByName(pids, name);
+        return pids;
+    }
+
+    private static void AddPidsByName(HashSet<uint> pids, string processBaseName)
+    {
+        try
+        {
+            foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName(processBaseName))
+            {
+                try { pids.Add((uint)p.Id); }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+    }
+
+    private static void ForEachSessionVolume(HashSet<uint> targetPids, bool includeCommEndpoint, Action<ISimpleAudioVolume> action)
+    {
+        ForEachSpotifyVolumeOnRole(targetPids, 1 /* eMultimedia */, action);
+        if (includeCommEndpoint)
+        {
+            ForEachSpotifyVolumeOnRole(targetPids, 2 /* eCommunications */, action);
+        }
+    }
+
+    private static void ForEachSpotifyVolumeOnRole(HashSet<uint> targetPids, int role, Action<ISimpleAudioVolume> action)
+    {
+        Type? enumType = Type.GetTypeFromCLSID(ClsidMmDeviceEnumerator);
+        if (enumType is null) return;
+        object? enumObj = Activator.CreateInstance(enumType);
+        if (enumObj is not IMMDeviceEnumerator enumerator) return;
+        try
+        {
+            if (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, role, out IMMDevice device) != 0 || device is null) return;
+            try
+            {
+                Guid iid = IidIAudioSessionManager2;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out object mgrObj) != 0 || mgrObj is not IAudioSessionManager2 mgr) return;
+                try
+                {
+                    if (mgr.GetSessionEnumerator(out IAudioSessionEnumerator sessionEnum) != 0 || sessionEnum is null) return;
+                    try
+                    {
+                        if (sessionEnum.GetCount(out int count) != 0) return;
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (sessionEnum.GetSession(i, out IAudioSessionControl2 ctrl) != 0 || ctrl is null) continue;
+                            try
+                            {
+                                if (ctrl.GetProcessId(out uint pid) == 0 && targetPids.Contains(pid) && ctrl is ISimpleAudioVolume sv)
+                                {
+                                    action(sv);
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(ctrl); }
+                        }
+                    }
+                    finally { Marshal.ReleaseComObject(sessionEnum); }
+                }
+                finally { Marshal.ReleaseComObject(mgr); }
+            }
+            finally { Marshal.ReleaseComObject(device); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
+    }
+
     private static bool WithEndpointVolume(Func<IAudioEndpointVolume, bool> fn)
     {
         Type? enumType = Type.GetTypeFromCLSID(ClsidMmDeviceEnumerator);

@@ -17,15 +17,20 @@ public sealed class OverlayForm : Form
     private const int HotkeyIdCycleCorner = 0x1003;
     private const int HotkeyIdToggleDashboard = 0x1004;
     private const int HotkeyIdScreenshot = 0x1005;
+    private const int HotkeyIdMicMute = 0x1006;
+    private const int HotkeyIdStopwatch = 0x1007;
 
     private string _lastRenderedKey = string.Empty;
     private float _cachedDpiY = 96f;
+    private OverlaySettings? _boundSettings;
 
     public event Action? ToggleColorRequested;
     public event Action? ToggleVisibilityRequested;
     public event Action? CycleCornerRequested;
     public event Action? ToggleDashboardRequested;
     public event Action? ScreenshotRequested;
+    public event Action? MicMuteRequested;
+    public event Action? StopwatchToggleRequested;
 
     public OverlayForm()
     {
@@ -59,27 +64,49 @@ public sealed class OverlayForm : Form
     {
         base.OnHandleCreated(e);
 
-        uint mods = NativeMethods.MOD_CONTROL | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT;
-        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleColor, mods, (uint)Keys.F9);
-        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleVisible, mods, (uint)Keys.F10);
-        NativeMethods.RegisterHotKey(Handle, HotkeyIdCycleCorner, mods, (uint)Keys.F11);
-        NativeMethods.RegisterHotKey(Handle, HotkeyIdToggleDashboard, mods, (uint)Keys.F12);
-        NativeMethods.RegisterHotKey(Handle, HotkeyIdScreenshot, mods, (uint)Keys.F8);
+        ApplyHotkeyBindings(_boundSettings ?? new OverlaySettings());
         using Graphics g = Graphics.FromHwnd(Handle);
         _cachedDpiY = g.DpiY > 0 ? g.DpiY : 96f;
     }
 
+    public void ApplyHotkeyBindings(OverlaySettings settings)
+    {
+        _boundSettings = settings;
+        if (!IsHandleCreated || Handle == IntPtr.Zero) return;
+
+        UnregisterAllHotkeys();
+        BindSingle(HotkeyIdToggleColor, settings.HotkeyToggleColor);
+        BindSingle(HotkeyIdToggleVisible, settings.HotkeyToggleHud);
+        BindSingle(HotkeyIdCycleCorner, settings.HotkeyCycleCorner);
+        BindSingle(HotkeyIdToggleDashboard, settings.HotkeyToggleDashboard);
+        BindSingle(HotkeyIdScreenshot, settings.HotkeyScreenshot);
+        BindSingle(HotkeyIdMicMute, settings.HotkeyMicMute);
+        BindSingle(HotkeyIdStopwatch, settings.HotkeyStopwatch);
+    }
+
+    private void BindSingle(int id, int packedKeys)
+    {
+        if (Services.HotkeyHelper.ToWin32(packedKeys, out uint mods, out uint vk))
+        {
+            NativeMethods.RegisterHotKey(Handle, id, mods | NativeMethods.MOD_NOREPEAT, vk);
+        }
+    }
+
+    private void UnregisterAllHotkeys()
+    {
+        if (Handle == IntPtr.Zero) return;
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleColor);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleVisible);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdCycleCorner);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleDashboard);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdScreenshot);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdMicMute);
+        NativeMethods.UnregisterHotKey(Handle, HotkeyIdStopwatch);
+    }
+
     protected override void OnHandleDestroyed(EventArgs e)
     {
-        if (Handle != IntPtr.Zero)
-        {
-            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleColor);
-            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleVisible);
-            NativeMethods.UnregisterHotKey(Handle, HotkeyIdCycleCorner);
-            NativeMethods.UnregisterHotKey(Handle, HotkeyIdToggleDashboard);
-            NativeMethods.UnregisterHotKey(Handle, HotkeyIdScreenshot);
-        }
-
+        UnregisterAllHotkeys();
         base.OnHandleDestroyed(e);
     }
 
@@ -117,6 +144,14 @@ public sealed class OverlayForm : Form
                 {
                     ScreenshotRequested?.Invoke();
                 }
+                else if (id == HotkeyIdMicMute)
+                {
+                    MicMuteRequested?.Invoke();
+                }
+                else if (id == HotkeyIdStopwatch)
+                {
+                    StopwatchToggleRequested?.Invoke();
+                }
                 return;
         }
 
@@ -140,7 +175,12 @@ public sealed class OverlayForm : Form
             | NativeMethods.SWP_NOOWNERZORDER);
     }
 
-    public void RenderOverlay(string text, OverlaySettings settings, bool forceRedraw = false, Screen? targetScreen = null)
+    public void RenderOverlay(
+        string text,
+        OverlaySettings settings,
+        bool forceRedraw = false,
+        Screen? targetScreen = null,
+        ReadOnlySpan<float> frameTimesMs = default)
     {
         if (!IsHandleCreated)
         {
@@ -162,8 +202,11 @@ public sealed class OverlayForm : Form
         Rectangle screenBounds = primary.Bounds;
         Rectangle workArea = primary.WorkingArea;
 
+        bool drawGraph = settings.ShowOverlayFrameGraph && frameTimesMs.Length >= 4;
+        float lastFt = drawGraph ? frameTimesMs[^1] : 0f;
+
         Color textColor = settings.ResolveTextColor();
-        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}";
+        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}";
 
         if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
         {
@@ -172,7 +215,7 @@ public sealed class OverlayForm : Form
 
         _lastRenderedKey = renderKey;
 
-        using Bitmap bmp = CreateTextBitmap(text, textColor, settings, _cachedDpiY);
+        using Bitmap bmp = CreateTextBitmap(text, textColor, settings, _cachedDpiY, drawGraph ? frameTimesMs : default);
         Point targetPos = ComputeCornerPosition(bmp.Size, settings.Corner, settings.MarginPx, screenBounds, workArea);
 
         if (!Visible)
@@ -184,7 +227,12 @@ public sealed class OverlayForm : Form
         EnsureTopMost();
     }
 
-    private static Bitmap CreateTextBitmap(string text, Color textColor, OverlaySettings settings, float dpiY)
+    private static Bitmap CreateTextBitmap(
+        string text,
+        Color textColor,
+        OverlaySettings settings,
+        float dpiY,
+        ReadOnlySpan<float> frameTimesMs = default)
     {
         string[] lines = text.Split('\n');
         bool rightAlign = settings.Corner is OverlayCorner.TopRight or OverlayCorner.BottomRight;
@@ -222,8 +270,12 @@ public sealed class OverlayForm : Form
             }
         }
 
-        int bmpWidth = Math.Max(8, (int)Math.Ceiling(maxLineWidth + padding * 2f + 2f));
-        int bmpHeight = Math.Max(8, (int)Math.Ceiling(lines.Length * lineHeightPx + Math.Max(0, lines.Length - 1) * lineGap + padding * 2f + 2f));
+        bool hasGraph = frameTimesMs.Length >= 4;
+        int graphExtraH = hasGraph ? 28 : 0;
+        int textBlockH = (int)Math.Ceiling(lines.Length * lineHeightPx + Math.Max(0, lines.Length - 1) * lineGap);
+        int minGraphW = hasGraph ? 136 : 8;
+        int bmpWidth = Math.Max(minGraphW, (int)Math.Ceiling(maxLineWidth + padding * 2f + 2f));
+        int bmpHeight = Math.Max(8, textBlockH + graphExtraH + (int)(padding * 2f + 2f));
 
         var bitmap = new Bitmap(bmpWidth, bmpHeight, PixelFormat.Format32bppPArgb);
         using Graphics g = Graphics.FromImage(bitmap);
@@ -274,6 +326,41 @@ public sealed class OverlayForm : Form
             textPath.AddString(lines[i], family, (int)style, emSizePx, new PointF(x, y), format);
             if (settings.OverlayTextOutline) g.DrawPath(outlinePen, textPath);
             g.FillPath(textBrush, textPath);
+        }
+
+        if (hasGraph)
+        {
+            var gRect = new RectangleF(padding, padding + textBlockH + 5f, bmpWidth - padding * 2f - 1f, 20f);
+            float maxMs = 33.3f;
+            for (int i = 0; i < frameTimesMs.Length; i++)
+            {
+                if (frameTimesMs[i] > maxMs) maxMs = Math.Min(100f, frameTimesMs[i]);
+            }
+
+            // Subtle 16.7ms (60 FPS) baseline guide
+            float refY = gRect.Bottom - (16.67f / maxMs) * gRect.Height;
+            using (var refPen = new Pen(Color.FromArgb(80, 0, 0, 0), 1f))
+            using (var refLine = new Pen(Color.FromArgb(75, textColor), 1f) { DashStyle = DashStyle.Dot })
+            {
+                g.DrawLine(refPen, gRect.Left, refY + 1f, gRect.Right, refY + 1f);
+                g.DrawLine(refLine, gRect.Left, refY, gRect.Right, refY);
+            }
+
+            var pts = new PointF[frameTimesMs.Length];
+            for (int i = 0; i < frameTimesMs.Length; i++)
+            {
+                float px = gRect.Left + (i / (float)(frameTimesMs.Length - 1)) * gRect.Width;
+                float py = gRect.Bottom - Math.Clamp(frameTimesMs[i] / maxMs, 0.04f, 1f) * gRect.Height;
+                pts[i] = new PointF(px, py);
+            }
+
+            if (settings.OverlayTextOutline)
+            {
+                using var bgPen = new Pen(Color.FromArgb(220, 0, 0, 0), 3.0f) { LineJoin = LineJoin.Round };
+                g.DrawLines(bgPen, pts);
+            }
+            using var fgPen = new Pen(textColor, 1.6f) { LineJoin = LineJoin.Round };
+            g.DrawLines(fgPen, pts);
         }
 
         return bitmap;

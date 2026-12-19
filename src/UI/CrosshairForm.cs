@@ -53,7 +53,7 @@ public sealed class CrosshairForm : Form
 
         Screen primary = targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
         Rectangle sb = primary.Bounds;
-        string key = $"{settings.CrosshairStyle}|{settings.CrosshairColorArgb}|{settings.CrosshairSizePx}|{sb.Left},{sb.Top},{sb.Width}x{sb.Height}";
+        string key = $"{settings.CrosshairStyle}|{settings.CrosshairColorArgb}|{settings.CrosshairSizePx}|{settings.CrosshairGapPx}|{settings.CrosshairThicknessPx}|{settings.CrosshairCenterDot}|{settings.CrosshairOutline}|{sb.Left},{sb.Top},{sb.Width}x{sb.Height}";
 
         if (key == _lastKey && Visible)
         {
@@ -62,71 +62,12 @@ public sealed class CrosshairForm : Form
 
         _lastKey = key;
 
-        int boxSize = Math.Clamp(settings.CrosshairSizePx * 4 + 16, 48, 128);
+        int boxSize = Math.Clamp((settings.CrosshairSizePx + settings.CrosshairGapPx) * 4 + 24, 56, 160);
         using var bmp = new Bitmap(boxSize, boxSize, PixelFormat.Format32bppPArgb);
         using (Graphics g = Graphics.FromImage(bmp))
         {
             g.Clear(Color.Transparent);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-            float cx = boxSize / 2f;
-            float cy = boxSize / 2f;
-            float arm = Math.Clamp(settings.CrosshairSizePx, 4, 24);
-            float gap = Math.Max(2f, arm * 0.32f);
-            Color col = Color.FromArgb(255, Color.FromArgb(settings.CrosshairColorArgb));
-
-            using var outlinePen = new Pen(Color.FromArgb(215, 0, 0, 0), 3.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var mainPen = new Pen(col, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var outlineBrush = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
-            using var mainBrush = new SolidBrush(col);
-
-            switch (settings.CrosshairStyle)
-            {
-                case CrosshairStyle.Dot:
-                {
-                    float r = Math.Max(2.5f, arm * 0.25f);
-                    g.FillEllipse(outlineBrush, cx - r - 1f, cy - r - 1f, (r + 1f) * 2f, (r + 1f) * 2f);
-                    g.FillEllipse(mainBrush, cx - r, cy - r, r * 2f, r * 2f);
-                    break;
-                }
-                case CrosshairStyle.CircleDot:
-                {
-                    float cr = arm;
-                    g.DrawEllipse(outlinePen, cx - cr, cy - cr, cr * 2f, cr * 2f);
-                    g.DrawEllipse(mainPen, cx - cr, cy - cr, cr * 2f, cr * 2f);
-                    g.FillEllipse(outlineBrush, cx - 2.5f, cy - 2.5f, 5f, 5f);
-                    g.FillEllipse(mainBrush, cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
-                    break;
-                }
-                case CrosshairStyle.Chevron:
-                {
-                    PointF[] pts =
-                    [
-                        new(cx - arm * 0.7f, cy + arm * 0.55f),
-                        new(cx, cy),
-                        new(cx + arm * 0.7f, cy + arm * 0.55f)
-                    ];
-                    g.DrawLines(outlinePen, pts);
-                    g.DrawLines(mainPen, pts);
-                    break;
-                }
-                default: // Cross
-                {
-                    g.DrawLine(outlinePen, cx - gap - arm, cy, cx - gap, cy);
-                    g.DrawLine(outlinePen, cx + gap, cy, cx + gap + arm, cy);
-                    g.DrawLine(outlinePen, cx, cy - gap - arm, cx, cy - gap);
-                    g.DrawLine(outlinePen, cx, cy + gap, cx, cy + gap + arm);
-
-                    g.DrawLine(mainPen, cx - gap - arm, cy, cx - gap, cy);
-                    g.DrawLine(mainPen, cx + gap, cy, cx + gap + arm, cy);
-                    g.DrawLine(mainPen, cx, cy - gap - arm, cx, cy - gap);
-                    g.DrawLine(mainPen, cx, cy + gap, cx, cy + gap + arm);
-
-                    g.FillEllipse(mainBrush, cx - 1.2f, cy - 1.2f, 2.4f, 2.4f);
-                    break;
-                }
-            }
+            DrawCrosshairGraphic(g, new RectangleF(0, 0, boxSize, boxSize), settings);
         }
 
         var pos = new Point(sb.Left + (sb.Width - boxSize) / 2, sb.Top + (sb.Height - boxSize) / 2);
@@ -134,6 +75,90 @@ public sealed class CrosshairForm : Form
         ApplyLayeredBitmap(bmp, pos);
         NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+    }
+
+    public static void DrawCrosshairGraphic(Graphics g, RectangleF bounds, OverlaySettings settings)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        float cx = bounds.Left + bounds.Width / 2f;
+        float cy = bounds.Top + bounds.Height / 2f;
+        float arm = Math.Clamp(settings.CrosshairSizePx, 4, 32);
+        float gap = Math.Clamp(settings.CrosshairGapPx, 0, 16);
+        float thick = Math.Clamp(settings.CrosshairThicknessPx, 1, 6);
+        bool outline = settings.CrosshairOutline;
+        Color col = Color.FromArgb(255, Color.FromArgb(settings.CrosshairColorArgb));
+
+        using var outlinePen = new Pen(Color.FromArgb(220, 0, 0, 0), thick + 2f) { StartCap = LineCap.Square, EndCap = LineCap.Square };
+        using var mainPen = new Pen(col, thick) { StartCap = LineCap.Square, EndCap = LineCap.Square };
+        using var outlineBrush = new SolidBrush(Color.FromArgb(220, 0, 0, 0));
+        using var mainBrush = new SolidBrush(col);
+
+        switch (settings.CrosshairStyle)
+        {
+            case CrosshairStyle.Dot:
+            {
+                float r = Math.Max(1.8f, thick * 0.8f + arm * 0.14f);
+                if (outline) g.FillEllipse(outlineBrush, cx - r - 1f, cy - r - 1f, (r + 1f) * 2f, (r + 1f) * 2f);
+                g.FillEllipse(mainBrush, cx - r, cy - r, r * 2f, r * 2f);
+                break;
+            }
+            case CrosshairStyle.CircleDot:
+            {
+                float cr = Math.Max(4f, arm * 0.85f + gap * 0.5f);
+                if (outline) g.DrawEllipse(outlinePen, cx - cr, cy - cr, cr * 2f, cr * 2f);
+                g.DrawEllipse(mainPen, cx - cr, cy - cr, cr * 2f, cr * 2f);
+                break;
+            }
+            case CrosshairStyle.Chevron:
+            {
+                PointF[] pts =
+                [
+                    new(cx - arm * 0.75f, cy + arm * 0.6f),
+                    new(cx, cy),
+                    new(cx + arm * 0.75f, cy + arm * 0.6f)
+                ];
+                if (outline) g.DrawLines(outlinePen, pts);
+                g.DrawLines(mainPen, pts);
+                break;
+            }
+            case CrosshairStyle.TShape:
+            {
+                if (outline)
+                {
+                    g.DrawLine(outlinePen, cx - gap - arm, cy, cx - gap, cy);
+                    g.DrawLine(outlinePen, cx + gap, cy, cx + gap + arm, cy);
+                    g.DrawLine(outlinePen, cx, cy + gap, cx, cy + gap + arm);
+                }
+                g.DrawLine(mainPen, cx - gap - arm, cy, cx - gap, cy);
+                g.DrawLine(mainPen, cx + gap, cy, cx + gap + arm, cy);
+                g.DrawLine(mainPen, cx, cy + gap, cx, cy + gap + arm);
+                break;
+            }
+            default: // Cross
+            {
+                if (outline)
+                {
+                    g.DrawLine(outlinePen, cx - gap - arm, cy, cx - gap, cy);
+                    g.DrawLine(outlinePen, cx + gap, cy, cx + gap + arm, cy);
+                    g.DrawLine(outlinePen, cx, cy - gap - arm, cx, cy - gap);
+                    g.DrawLine(outlinePen, cx, cy + gap, cx, cy + gap + arm);
+                }
+                g.DrawLine(mainPen, cx - gap - arm, cy, cx - gap, cy);
+                g.DrawLine(mainPen, cx + gap, cy, cx + gap + arm, cy);
+                g.DrawLine(mainPen, cx, cy - gap - arm, cx, cy - gap);
+                g.DrawLine(mainPen, cx, cy + gap, cx, cy + gap + arm);
+                break;
+            }
+        }
+
+        if (settings.CrosshairCenterDot && settings.CrosshairStyle != CrosshairStyle.Dot)
+        {
+            float dr = Math.Max(1.3f, thick * 0.65f);
+            if (outline) g.FillEllipse(outlineBrush, cx - dr - 0.9f, cy - dr - 0.9f, (dr + 0.9f) * 2f, (dr + 0.9f) * 2f);
+            g.FillEllipse(mainBrush, cx - dr, cy - dr, dr * 2f, dr * 2f);
+        }
     }
 
     private void ApplyLayeredBitmap(Bitmap bitmap, Point destination)

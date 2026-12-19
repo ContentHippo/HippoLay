@@ -6,7 +6,7 @@ using Microsoft.Diagnostics.Tracing.Session;
 
 namespace HippoLay.Services;
 
-public readonly record struct FpsSample(int? Fps, int? OnePctLowFps, double? FrameTimeMs);
+public readonly record struct FpsSample(int? Fps, int? OnePctLowFps, int? PointOnePctLowFps, double? FrameTimeMs);
 
 /// <summary>
 /// PresentMon-grade ETW FPS monitor (zero DLL injection, anti-cheat safe).
@@ -268,6 +268,24 @@ public sealed class EtwFpsMonitorService : IDisposable
         return counter.ComputeSample(nowWallMs);
     }
 
+    /// <summary>
+    /// Copies the most recent individual frame-time intervals (ms) in chronological order without heap allocations.
+    /// </summary>
+    public int CopyRecentFrameTimes(int targetPid, Span<float> destination)
+    {
+        if (!_isRunning || destination.IsEmpty || targetPid <= 4 || targetPid == _ownPid)
+        {
+            return 0;
+        }
+
+        if (!_counters.TryGetValue(targetPid, out ProcessFrameCounter? counter))
+        {
+            return 0;
+        }
+
+        return counter.CopyRecentFrameTimes(_wallClock.Elapsed.TotalMilliseconds, destination);
+    }
+
     private void PruneStaleCountersIfDue(double nowWallMs)
     {
         long nowTick = Environment.TickCount64;
@@ -380,6 +398,34 @@ public sealed class EtwFpsMonitorService : IDisposable
             }
         }
 
+        public int CopyRecentFrameTimes(double nowWallMs, Span<float> destination)
+        {
+            lock (_lock)
+            {
+                if (nowWallMs - _lastAnyWallMs > StaleWallMs)
+                {
+                    return 0;
+                }
+
+                List<SwapChainStream> activeList = (nowWallMs - _lastApiWallMs <= StaleWallMs) ? _apiStreams : _kernelStreams;
+                SwapChainStream? primary = null;
+                int bestCount = 0;
+
+                for (int i = 0; i < activeList.Count; i++)
+                {
+                    SwapChainStream s = activeList[i];
+                    if (s.IsStale(nowWallMs)) continue;
+                    if (s.RecentFrameCount > bestCount)
+                    {
+                        bestCount = s.RecentFrameCount;
+                        primary = s;
+                    }
+                }
+
+                return primary is not null ? primary.CopyRecentIntervals(destination) : 0;
+            }
+        }
+
         public bool IsStale(double nowWallMs)
         {
             lock (_lock)
@@ -418,7 +464,7 @@ public sealed class EtwFpsMonitorService : IDisposable
 
     internal sealed class SwapChainStream
     {
-        private const int MaxIntervals = 512;
+        private const int MaxIntervals = 1024;
         private readonly Queue<double> _timestampsQpcMs = new(256);
         private readonly double[] _intervalsMs = new double[MaxIntervals];
         private int _intervalWriteIdx;
@@ -502,26 +548,53 @@ public sealed class EtwFpsMonitorService : IDisposable
             double frameTimeMs = effectiveSpanMs / (count - 1);
 
             int? onePctLow = null;
+            int? pointOnePctLow = null;
             if (_intervalCount >= 20)
             {
                 double[] sorted = new double[_intervalCount];
                 Array.Copy(_intervalsMs, sorted, _intervalCount);
                 Array.Sort(sorted);
 
-                int worstCount = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.01));
-                double worstSum = 0;
-                for (int i = _intervalCount - worstCount; i < _intervalCount; i++)
+                int worst1Count = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.01));
+                double worst1Sum = 0;
+                for (int i = _intervalCount - worst1Count; i < _intervalCount; i++)
                 {
-                    worstSum += sorted[i];
+                    worst1Sum += sorted[i];
                 }
-                double avgWorstDt = worstSum / worstCount;
-                if (avgWorstDt > 0.1)
+                double avgWorst1Dt = worst1Sum / worst1Count;
+                if (avgWorst1Dt > 0.1)
                 {
-                    onePctLow = Math.Clamp((int)Math.Round(1000.0 / avgWorstDt), 1, fps);
+                    onePctLow = Math.Clamp((int)Math.Round(1000.0 / avgWorst1Dt), 1, fps);
+                }
+
+                int worst01Count = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.001));
+                double worst01Sum = 0;
+                for (int i = _intervalCount - worst01Count; i < _intervalCount; i++)
+                {
+                    worst01Sum += sorted[i];
+                }
+                double avgWorst01Dt = worst01Sum / worst01Count;
+                if (avgWorst01Dt > 0.1)
+                {
+                    int cap = onePctLow ?? fps;
+                    pointOnePctLow = Math.Clamp((int)Math.Round(1000.0 / avgWorst01Dt), 1, cap);
                 }
             }
 
-            return new FpsSample(fps, onePctLow, frameTimeMs);
+            return new FpsSample(fps, onePctLow, pointOnePctLow, frameTimeMs);
+        }
+
+        public int CopyRecentIntervals(Span<float> destination)
+        {
+            int take = Math.Min(destination.Length, _intervalCount);
+            if (take <= 0) return 0;
+
+            int startIdx = (_intervalWriteIdx - take + MaxIntervals) & (MaxIntervals - 1);
+            for (int i = 0; i < take; i++)
+            {
+                destination[i] = (float)_intervalsMs[(startIdx + i) & (MaxIntervals - 1)];
+            }
+            return take;
         }
 
         private void TrimOld(double newestQpcMs)

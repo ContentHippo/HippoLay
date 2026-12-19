@@ -34,6 +34,12 @@ public sealed class TrayApplicationContext : ApplicationContext
     private bool _wasGameActive;
     private readonly BenchmarkLogger _benchmarkLogger = new();
     private readonly DiscordRpcHelper _discordRpc = new();
+    private readonly GameBoostService _gameBoost = new();
+    private readonly MatchSessionTracker _matchTracker = new();
+    private readonly System.Diagnostics.Stopwatch _hudStopwatch = new();
+    private readonly float[] _hudFrameTimesBuf = new float[48];
+    private long _lastMicPollTick = -5000;
+    private bool _cachedMicMuted;
     private long _lastThermalAlertMs = -60000;
     private string _activeProfileGame = string.Empty;
     private Screen? _activeGameScreen;
@@ -58,6 +64,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _overlayForm.CycleCornerRequested += CycleCorner;
         _overlayForm.ToggleDashboardRequested += ToggleDashboard;
         _overlayForm.ScreenshotRequested += CaptureGameScreenshot;
+        _overlayForm.MicMuteRequested += ToggleGlobalMicMute;
+        _overlayForm.StopwatchToggleRequested += ToggleHudStopwatch;
 
         _dashboardForm = new DashboardForm();
         _dashboardForm.VisibleChanged += (_, _) => SyncMenuChecks();
@@ -65,10 +73,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         _dashboardForm.AddCustomGameRequested += AddCustomGame;
         _dashboardForm.CheckForUpdatesRequested += () => _ = CheckForUpdatesAsync(interactive: true);
         _dashboardForm.CaptureScreenshotRequested += CaptureGameScreenshot;
+        _dashboardForm.ToggleMicMuteRequested += ToggleGlobalMicMute;
+        _dashboardForm.ToggleStopwatchRequested += ToggleHudStopwatch;
+        _dashboardForm.ResetStopwatchRequested += ResetHudStopwatch;
         _dashboardForm.ExitRequested += ExitThread;
 
         // Ensure window handle exists so global hotkeys work even if initially hidden
         _ = _overlayForm.Handle;
+        _overlayForm.ApplyHotkeyBindings(_settings);
 
         _dynamicAppIcon = CreateThemedHippoIcon(_settings.ResolveDashboardPalette());
         _dashboardForm.SetWindowIcon(_dynamicAppIcon);
@@ -219,6 +231,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             ? (float)fpsSample.FrameTimeMs.Value
             : (fps is > 0 ? 1000f / fps.Value : null);
 
+        long nowTick = Environment.TickCount64;
+        if (nowTick - _lastMicPollTick >= 1500)
+        {
+            _lastMicPollTick = nowTick;
+            SpotifyAudioMixer.TryGetMicState(out _, out _cachedMicMuted);
+        }
+
         _latestMetrics = new SystemMetrics(
             Fps: fps,
             GpuTempC: hw.GpuTempC,
@@ -238,7 +257,20 @@ public sealed class TrayApplicationContext : ApplicationContext
             GpuName: hw.GpuName,
             CpuName: hw.CpuName,
             OnePctLowFps: onePctLow,
-            FrameTimeMs: frameTimeMs
+            FrameTimeMs: frameTimeMs,
+            PointOnePctLowFps: fpsSample.PointOnePctLowFps,
+            GpuVramUsedGb: hw.GpuVramUsedGb,
+            GpuVramTotalGb: hw.GpuVramTotalGb,
+            GpuPowerW: hw.GpuPowerW,
+            GpuClockMhz: hw.GpuClockMhz,
+            GpuFanPct: hw.GpuFanPct,
+            CpuPowerW: hw.CpuPowerW,
+            CpuClockMhz: hw.CpuClockMhz,
+            SsdTempC: hw.SsdTempC,
+            DriveFreeGb: hw.DriveFreeGb,
+            DriveTotalGb: hw.DriveTotalGb,
+            DriveLabel: hw.DriveLabel,
+            IsMicMuted: _cachedMicMuted
         );
 
         bool gameActiveNow = shouldShowOverlay && _settings.Visible;
@@ -269,6 +301,28 @@ public sealed class TrayApplicationContext : ApplicationContext
         else
         {
             PowerPlanHelper.RestoreOriginal();
+        }
+
+        if (_settings.AutoGameBoostEnabled && fpsTargetPid > 4)
+        {
+            _gameBoost.Engage(fpsTargetPid);
+        }
+        else
+        {
+            _gameBoost.Restore();
+        }
+
+        if (fpsTargetPid > 4 && !string.IsNullOrWhiteSpace(activeExe))
+        {
+            _matchTracker.RecordTick(activeExe, _latestMetrics);
+        }
+        else
+        {
+            MatchRecapSnapshot? recap = _matchTracker.FlushOnGameExit();
+            if (recap is not null && _settings.ShowMatchRecapOnExit)
+            {
+                _dashboardForm.ShowMatchRecap(recap);
+            }
         }
 
         if (_settings.BenchmarkLoggingEnabled && gameActiveNow && !string.IsNullOrWhiteSpace(activeExe))
@@ -321,6 +375,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         _wasGameActive = gameActiveNow;
 
+        _dashboardForm.SetStopwatchState(_hudStopwatch.IsRunning, _hudStopwatch.Elapsed);
         if (_dashboardForm.Visible)
         {
             _dashboardForm.UpdateMetrics(_latestMetrics, _settings);
@@ -335,8 +390,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         int? hudLow = _latestMetrics.OnePctLowFps ?? ComputeOnePctLow();
-        string text = FormatMetrics(_latestMetrics, _settings, hudLow);
-        _overlayForm.RenderOverlay(text, _settings, forceRedraw, _activeGameScreen);
+        string text = FormatMetrics(_latestMetrics, _settings, hudLow, _hudStopwatch.IsRunning, _hudStopwatch.Elapsed);
+        int ftCount = _settings.ShowOverlayFrameGraph && fpsTargetPid > 4
+            ? _fpsMonitor.CopyRecentFrameTimes(fpsTargetPid, _hudFrameTimesBuf)
+            : 0;
+        _overlayForm.RenderOverlay(
+            text,
+            _settings,
+            forceRedraw,
+            _activeGameScreen,
+            ftCount >= 4 ? _hudFrameTimesBuf.AsSpan(0, ftCount) : default);
     }
 
     private int? ComputeOnePctLow()
@@ -357,22 +420,56 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private static string FormatMetrics(SystemMetrics m, OverlaySettings s, int? onePctLow = null)
+    private void ToggleGlobalMicMute()
     {
-        var parts = new List<string>(6);
+        if (SpotifyAudioMixer.ToggleMicMute(out bool nowMuted))
+        {
+            _cachedMicMuted = nowMuted;
+            _lastMicPollTick = Environment.TickCount64;
+            AudioCueService.PlayMicToggle(_settings.AudioFeedbackEnabled, nowMuted);
+            UpdateMetricsAndRender(forceRedraw: true);
+        }
+    }
+
+    private void ToggleHudStopwatch()
+    {
+        if (_hudStopwatch.IsRunning) _hudStopwatch.Stop();
+        else _hudStopwatch.Start();
+        AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+        UpdateMetricsAndRender(forceRedraw: true);
+    }
+
+    private void ResetHudStopwatch()
+    {
+        _hudStopwatch.Reset();
+        AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+        UpdateMetricsAndRender(forceRedraw: true);
+    }
+
+    private static string FormatMetrics(
+        SystemMetrics m,
+        OverlaySettings s,
+        int? onePctLow = null,
+        bool stopwatchRunning = false,
+        TimeSpan stopwatchElapsed = default)
+    {
+        var parts = new List<string>(9);
         bool single = s.LayoutMode == OverlayLayoutMode.SingleLine;
 
         if (s.ShowFps)
         {
             string fpsVal = m.Fps.HasValue ? m.Fps.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string lowSuffix = s.ShowOnePctLowInOverlay && onePctLow.HasValue ? $" (1% {onePctLow.Value})" : string.Empty;
+            string low01Suffix = s.ShowPointOnePctLowInOverlay && m.PointOnePctLowFps is > 0
+                ? $" (0.1% {m.PointOnePctLowFps.Value})"
+                : string.Empty;
             string ftVal = m.FrameTimeMs.HasValue
                 ? m.FrameTimeMs.Value.ToString("0.0", CultureInfo.InvariantCulture)
                 : (m.Fps is > 0 ? (1000.0 / m.Fps.Value).ToString("0.0", CultureInfo.InvariantCulture) : "0.0");
             string ftSuffix = s.ShowFrameTimeInOverlay && m.Fps is > 0
                 ? $" ({ftVal}ms)"
                 : string.Empty;
-            parts.Add(single ? $"FPS {fpsVal}{lowSuffix}{ftSuffix}" : $"FPS  {fpsVal}{lowSuffix}{ftSuffix}");
+            parts.Add(single ? $"FPS {fpsVal}{lowSuffix}{low01Suffix}{ftSuffix}" : $"FPS  {fpsVal}{lowSuffix}{low01Suffix}{ftSuffix}");
         }
 
         if (s.ShowGpu)
@@ -394,6 +491,22 @@ public sealed class TrayApplicationContext : ApplicationContext
             string temp = FormatTemp(m.CpuTempC, s.UseFahrenheit);
             string load = m.CpuUsagePct.HasValue ? $"{Math.Round(m.CpuUsagePct.Value):0}%" : "--%";
             parts.Add(single ? $"CPU {temp} {load}" : $"CPU  {temp,4}  {load,4}");
+        }
+
+        if (s.ShowVramInOverlay && m.GpuVramUsedGb.HasValue)
+        {
+            string vUsed = m.GpuVramUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture);
+            string vText = m.GpuVramTotalGb is > 0f
+                ? $"{vUsed}/{Math.Round(m.GpuVramTotalGb.Value):0}GB"
+                : $"{vUsed}GB";
+            parts.Add(single ? $"VRAM {vText}" : $"VRAM {vText}");
+        }
+
+        if (s.ShowPowerInOverlay && (m.GpuPowerW.HasValue || m.CpuPowerW.HasValue))
+        {
+            string gp = m.GpuPowerW.HasValue ? $"{Math.Round(m.GpuPowerW.Value):0}W" : "--W";
+            string cp = m.CpuPowerW.HasValue ? $"{Math.Round(m.CpuPowerW.Value):0}W" : "--W";
+            parts.Add(single ? $"PWR {gp}/{cp}" : $"PWR  G:{gp} C:{cp}");
         }
 
         if (s.ShowRam)
@@ -419,6 +532,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             string timeText = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             parts.Add(single ? timeText : $"TIME {timeText}");
+        }
+
+        if ((s.ShowStopwatchInOverlay || stopwatchRunning) && (s.ShowStopwatchInOverlay || stopwatchElapsed.TotalMilliseconds > 0))
+        {
+            string tmr = stopwatchElapsed.TotalHours >= 1
+                ? stopwatchElapsed.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)
+                : stopwatchElapsed.ToString(@"mm\:ss\.f", CultureInfo.InvariantCulture);
+            parts.Add(single ? $"TMR {tmr}" : $"TMR  {tmr}");
+        }
+
+        if (s.ShowMicMuteInOverlay && m.IsMicMuted)
+        {
+            parts.Add("MIC MUTED");
         }
 
         if (parts.Count == 0)
@@ -717,6 +843,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             };
         }
         _uiTimer.Interval = Math.Clamp(_settings.RefreshIntervalMs, 250, 5000);
+        _overlayForm.ApplyHotkeyBindings(_settings);
         _settingsService.Save(_settings);
         RefreshDynamicAppIcons();
         SyncMenuChecks();
@@ -808,6 +935,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _fpsMonitor.Dispose();
         _hardwareMonitor.Dispose();
         PowerPlanHelper.RestoreOriginal();
+        _gameBoost.Dispose();
         _benchmarkLogger.FlushSessionCsv();
         _discordRpc.Dispose();
 

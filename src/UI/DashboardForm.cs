@@ -44,6 +44,7 @@ public sealed class DashboardForm : Form
     private long _fpsSum;
     private int _fpsSamples;
     private int _onePctLowFps;
+    private int _pointOnePctLowFps;
 
     private int _targetScreenIndex;
     private bool _settingsOpen;
@@ -58,17 +59,34 @@ public sealed class DashboardForm : Form
     private long _lastSpotifyPollMs = -5000;
     private long _copiedFlashUntilMs;
     private long _shotFlashUntilMs;
+    private long _cardCopiedFlashUntilMs;
+    private long _crosshairCodeFlashUntilMs;
+    private string _crosshairFlashText = string.Empty;
     private long _ramCleanedUntilMs;
     private int _ramFreedMb;
-    private string _spotifyTrack = "Spotify Idle";
+    private string _mediaSourceLabel = "MEDIA DECK";
+    private string _spotifyTrack = "Media Idle";
     private bool _spotifyRunning;
+    private AudioMixerChannel _activeMixerChannel = AudioMixerChannel.Music;
     private float _spotifyVolume = 1f;
     private bool _spotifyMuted;
+    private bool _channelHasSession = true;
     private float _sysVolume = 1f;
     private bool _sysMuted;
     private Rectangle _sysVolRect;
     private bool _draggingSpotifyVolume;
     private Rectangle _spotifyVolTrackRect;
+
+    private Services.MatchRecapSnapshot? _activeRecap;
+    private bool _recapVisible;
+    private bool _stopwatchRunning;
+    private TimeSpan _stopwatchElapsed;
+    private int _rebindingHotkeySlot = -1;
+    private Rectangle _preMiniBarBounds = new(120, 120, 1140, 700);
+    private readonly List<(int CardId, Rectangle Bounds)> _cardSlotRects = new(4);
+    private int _dragCardId = -1;
+    private Point _dragCardStart;
+    private bool _isDraggingCard;
 
     private string _updateStatusText = $"Installed: v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}  |  Latest: Not checked";
     private bool _isUpdating;
@@ -92,7 +110,23 @@ public sealed class DashboardForm : Form
     public event Action? AddCustomGameRequested;
     public event Action? CheckForUpdatesRequested;
     public event Action? CaptureScreenshotRequested;
+    public event Action? ToggleMicMuteRequested;
+    public event Action? ToggleStopwatchRequested;
+    public event Action? ResetStopwatchRequested;
     public event Action? ExitRequested;
+
+    public void ShowMatchRecap(Services.MatchRecapSnapshot recap)
+    {
+        _activeRecap = recap;
+        _recapVisible = true;
+        if (Visible) Invalidate();
+    }
+
+    public void SetStopwatchState(bool running, TimeSpan elapsed)
+    {
+        _stopwatchRunning = running;
+        _stopwatchElapsed = elapsed;
+    }
 
     public void NotifyScreenshotSaved()
     {
@@ -306,6 +340,17 @@ public sealed class DashboardForm : Form
                 Array.Sort(sorted);
                 _onePctLowFps = sorted[Math.Max(0, (int)Math.Floor(sorted.Length * 0.01))];
             }
+
+            if (metrics.PointOnePctLowFps is > 0)
+            {
+                _pointOnePctLowFps = metrics.PointOnePctLowFps.Value;
+            }
+            else if (_fpsSessionSamples.Count >= 20)
+            {
+                int[] sorted = _fpsSessionSamples.ToArray();
+                Array.Sort(sorted);
+                _pointOnePctLowFps = sorted[0];
+            }
         }
 
         _targetFps = rawFps;
@@ -339,10 +384,9 @@ public sealed class DashboardForm : Form
     }
 
     private bool IsSpotifyActivelyPlaying() =>
-        _spotifyRunning && !_spotifyMuted &&
+        _spotifyRunning &&
         !string.IsNullOrWhiteSpace(_spotifyTrack) &&
-        !_spotifyTrack.Equals("Paused", StringComparison.OrdinalIgnoreCase) &&
-        !_spotifyTrack.Contains("Spotify Not Running", StringComparison.OrdinalIgnoreCase);
+        !_spotifyTrack.Equals("Paused", StringComparison.OrdinalIgnoreCase);
 
     private void StepAnimations()
     {
@@ -412,13 +456,23 @@ public sealed class DashboardForm : Form
         {
             if (_clickTargets[i].Bounds.Contains(e.Location))
             {
+                // Allow drag-to-reorder initiation on main telemetry card shells while preserving click if not dragged
+                int cardHit = FindCardIdAt(e.Location);
+                if (cardHit >= 0 && !_settingsOpen && !_settings.MiniBarDockMode && _clickTargets[i].Bounds.Height >= 60)
+                {
+                    _dragCardId = cardHit;
+                    _dragCardStart = e.Location;
+                    _isDraggingCard = false;
+                    return;
+                }
+
                 _clickTargets[i].OnClick();
                 Invalidate();
                 return;
             }
         }
 
-        if (e.Clicks == 2 && e.Y <= 48)
+        if (e.Clicks == 2 && e.Y <= 48 && !_settings.MiniBarDockMode)
         {
             WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
             Invalidate();
@@ -433,6 +487,19 @@ public sealed class DashboardForm : Form
     {
         base.OnMouseMove(e);
         _mousePos = e.Location;
+
+        if (_dragCardId >= 0 && e.Button == MouseButtons.Left)
+        {
+            int dx = e.X - _dragCardStart.X;
+            int dy = e.Y - _dragCardStart.Y;
+            if (_isDraggingCard || (dx * dx + dy * dy) >= 324)
+            {
+                _isDraggingCard = true;
+                Cursor = Cursors.SizeAll;
+                Invalidate();
+                return;
+            }
+        }
 
         if (_draggingSpotifyVolume)
         {
@@ -462,7 +529,7 @@ public sealed class DashboardForm : Form
         {
             _spotifyVolume = Math.Clamp(_spotifyVolume + Math.Sign(e.Delta) * 0.05f, 0f, 1f);
             _spotifyMuted = false;
-            SpotifyAudioMixer.SetVolume(_spotifyVolume);
+            SpotifyAudioMixer.SetChannelVolume(_activeMixerChannel, _metrics.ActiveProcessName, _spotifyVolume);
             Invalidate();
             return;
         }
@@ -479,6 +546,35 @@ public sealed class DashboardForm : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_dragCardId >= 0)
+        {
+            int fromCard = _dragCardId;
+            bool wasDrag = _isDraggingCard;
+            _dragCardId = -1;
+            _isDraggingCard = false;
+            Cursor = Cursors.Default;
+
+            if (wasDrag)
+            {
+                int targetCard = FindCardIdAt(e.Location);
+                if (targetCard >= 0 && targetCard != fromCard)
+                {
+                    SwapCardOrder(fromCard, targetCard);
+                }
+            }
+            else
+            {
+                // Treat stationary click on card shell as regular click target
+                for (int i = _clickTargets.Count - 1; i >= 0; i--)
+                {
+                    if (_clickTargets[i].Bounds.Contains(e.Location))
+                    {
+                        _clickTargets[i].OnClick();
+                        break;
+                    }
+                }
+            }
+        }
         _draggingSpotifyVolume = false;
         Invalidate();
     }
@@ -488,6 +584,8 @@ public sealed class DashboardForm : Form
         base.OnMouseLeave(e);
         _mousePos = new Point(-1, -1);
         _draggingSpotifyVolume = false;
+        _dragCardId = -1;
+        _isDraggingCard = false;
         Cursor = Cursors.Default;
         Invalidate();
     }
@@ -495,6 +593,30 @@ public sealed class DashboardForm : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (_rebindingHotkeySlot >= 0)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                _rebindingHotkeySlot = -1;
+                Invalidate();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.KeyCode is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)
+            {
+                return;
+            }
+
+            int packed = (int)(e.KeyCode | e.Modifiers);
+            AssignHotkeySlot(_rebindingHotkeySlot, packed);
+            _rebindingHotkeySlot = -1;
+            ApplyThemeChange();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
         if (e.KeyCode == Keys.Escape)
         {
             if (_themeDropdownOpen) _themeDropdownOpen = false;
@@ -502,7 +624,7 @@ public sealed class DashboardForm : Form
             else Hide();
             Invalidate();
         }
-        else if (e.KeyCode == Keys.F11)
+        else if (e.KeyCode == Keys.F11 && !_settings.MiniBarDockMode)
         {
             WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
         }
@@ -544,15 +666,19 @@ public sealed class DashboardForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         _clickTargets.Clear();
+        _cardSlotRects.Clear();
         _spotifyVolTrackRect = Rectangle.Empty;
         _sysVolRect = Rectangle.Empty;
         _settingsBodyRect = Rectangle.Empty;
 
         Rectangle bounds = ClientRectangle;
-        if (bounds.Width < 280 || bounds.Height < 280) return;
+        bool miniBar = _settings.MiniBarDockMode || bounds.Height <= 90;
+        if (bounds.Width < 280 || bounds.Height < (miniBar ? 42 : 280)) return;
 
         DashboardPalette palette = _settings.ResolveDashboardPalette();
-        _uiScale = Math.Clamp(Math.Min(bounds.Width / 1160f, bounds.Height / 720f), 0.78f, 1.85f);
+        _uiScale = miniBar
+            ? 0.92f
+            : Math.Clamp(Math.Min(bounds.Width / 1160f, bounds.Height / 720f), 0.78f, 1.85f);
         PollSpotifyTitleIfNeeded();
 
         Graphics g = e.Graphics;
@@ -567,6 +693,12 @@ public sealed class DashboardForm : Form
 
         try
         {
+            if (miniBar)
+            {
+                DrawMiniBarDockView(g, bounds, palette);
+                return;
+            }
+
             DrawTopWindowBar(g, bounds, palette);
 
             bool portrait = bounds.Width < 680 || bounds.Height > bounds.Width * 1.15f;
@@ -911,23 +1043,39 @@ public sealed class DashboardForm : Form
 
         if (bounds.Width >= 700)
         {
-            var resetRect = new Rectangle(pinRect.Left - 56, y, 52, h);
+            var resetRect = new Rectangle(pinRect.Left - 52, y, 48, h);
             DrawActionLink(g, resetRect, "Reset", palette.Secondary, false, ResetSessionStats);
 
             bool copied = Environment.TickCount64 < _copiedFlashUntilMs;
-            var copyRect = new Rectangle(resetRect.Left - 62, y, 58, h);
-            DrawActionLink(g, copyRect, copied ? "Copied!" : "Copy", palette.Primary, copied, CopyTelemetrySnapshot);
+            var copyRect = new Rectangle(resetRect.Left - 56, y, 52, h);
+            DrawActionLink(g, copyRect, copied ? "Copied" : "Copy", palette.Primary, copied, CopyTelemetrySnapshot);
 
             bool shotSaved = Environment.TickCount64 < _shotFlashUntilMs;
-            var shotRect = new Rectangle(copyRect.Left - 58, y, 54, h);
-            DrawActionLink(g, shotRect, shotSaved ? "Saved!" : "Shot", palette.Secondary, shotSaved, () => CaptureScreenshotRequested?.Invoke());
+            var shotRect = new Rectangle(copyRect.Left - 52, y, 48, h);
+            DrawActionLink(g, shotRect, shotSaved ? "Saved" : "Shot", palette.Secondary, shotSaved, () => CaptureScreenshotRequested?.Invoke());
 
-            var modeRect = new Rectangle(shotRect.Left - 52, y, 46, h);
+            var barRect = new Rectangle(shotRect.Left - 46, y, 42, h);
+            DrawActionLink(g, barRect, "Bar", palette.Secondary, _settings.MiniBarDockMode, ToggleMiniBarDockMode);
+
+            var modeRect = new Rectangle(barRect.Left - 48, y, 44, h);
             DrawActionLink(g, modeRect, _settings.IsDayMode ? "Day" : "Dark", palette.Secondary, _settings.IsDayMode, () =>
             {
                 _settings.IsDayMode = !_settings.IsDayMode;
                 ApplyThemeChange();
             });
+
+            if (bounds.Width >= 830)
+            {
+                bool cardSaved = Environment.TickCount64 < _cardCopiedFlashUntilMs;
+                var cardRect = new Rectangle(modeRect.Left - 62, y, 58, h);
+                DrawActionLink(g, cardRect, cardSaved ? "PNG!" : "Card", palette.Primary, cardSaved, ExportBenchmarkCardToClipboard);
+
+                if (_activeRecap is not null && !_recapVisible && bounds.Width >= 920)
+                {
+                    var recapRect = new Rectangle(cardRect.Left - 60, y, 56, h);
+                    DrawActionLink(g, recapRect, "Recap", palette.Secondary, false, () => { _recapVisible = true; Invalidate(); });
+                }
+            }
         }
 
         DrawActionLink(g, pinRect, "Pin", palette.Primary, TopMost, () =>
@@ -1045,30 +1193,292 @@ public sealed class DashboardForm : Form
         g.DrawString(label, font, txt, new RectangleF(rect.Left, rect.Bottom - Px(20), rect.Width, Px(16)), sf);
     }
 
+    private void ToggleMiniBarDockMode()
+    {
+        if (!_settings.MiniBarDockMode)
+        {
+            if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+            _preMiniBarBounds = Bounds;
+            _settings.MiniBarDockMode = true;
+            _settingsOpen = false;
+            MinimumSize = new Size(420, 50);
+            Screen scr = Screen.FromControl(this);
+            Rectangle wa = scr.WorkingArea;
+            int barW = Math.Clamp((int)(wa.Width * 0.84), 680, Math.Max(680, wa.Width - 24));
+            Bounds = new Rectangle(wa.Left + (wa.Width - barW) / 2, wa.Top + 8, barW, 56);
+        }
+        else
+        {
+            _settings.MiniBarDockMode = false;
+            MinimumSize = new Size(420, 520);
+            if (_preMiniBarBounds.Width >= 420 && _preMiniBarBounds.Height >= 520)
+            {
+                Bounds = _preMiniBarBounds;
+            }
+            else
+            {
+                Size = new Size(1140, 700);
+            }
+        }
+        ApplyThemeChange();
+    }
+
+    private void DrawMiniBarDockView(Graphics g, Rectangle bounds, DashboardPalette palette)
+    {
+        DrawCardSurface(g, new Rectangle(1, 1, bounds.Width - 2, bounds.Height - 2), palette.CardBg, Color.FromArgb(95, palette.Primary));
+
+        int cy = bounds.Height / 2;
+        DrawHippoLogo(g, new RectangleF(12, cy - 11, 22, 22), palette);
+
+        using var lblFont = new Font("Arial", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Arial", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var mutedBrush = new SolidBrush(TextMutedColor);
+        using var primBrush = new SolidBrush(palette.Primary);
+        using var secBrush = new SolidBrush(palette.Secondary);
+
+        int x = 42;
+        int rightReserve = 128;
+
+        void DrawPillMetric(string tag, string val, Brush tagBr, Brush valBr, int segW)
+        {
+            if (x + segW > bounds.Width - rightReserve) return;
+            g.DrawString(tag, lblFont, tagBr, x, cy - 15);
+            g.DrawString(val, valFont, valBr, x, cy - 2);
+            using var sep = new Pen(GlassSurface(26, 22), 1f);
+            g.DrawLine(sep, x + segW - 8, 10, x + segW - 8, bounds.Height - 10);
+            x += segW;
+        }
+
+        string fpsS = _metrics.Fps.HasValue ? _metrics.Fps.Value.ToString(CultureInfo.InvariantCulture) : "0";
+        string lowS = _onePctLowFps > 0 ? $" (1% {_onePctLowFps})" : string.Empty;
+        DrawPillMetric("FPS", $"{fpsS}{lowS}", primBrush, TextMainBrush, _onePctLowFps > 0 ? 122 : 76);
+
+        if (x + 86 <= bounds.Width - rightReserve && _fpsHistory.Count >= 3)
+        {
+            var spRect = new Rectangle(x, 12, 74, bounds.Height - 24);
+            float cap = Math.Max(_settings.FpsTargetCap, _smoothedFps > 144 ? 240f : 144f);
+            DrawSparkline(g, spRect, _fpsHistory, palette.Primary, cap, fillArea: true);
+            x += 86;
+        }
+
+        string gpuS = $"{FormatTempDashboard(_metrics.GpuTempC)}  {(_metrics.GpuUsagePct.HasValue ? $"{Math.Round(_metrics.GpuUsagePct.Value):0}%" : "--%")}";
+        DrawPillMetric("GPU", gpuS, primBrush, TextMainBrush, 108);
+
+        string cpuS = $"{FormatTempDashboard(_metrics.CpuTempC)}  {(_metrics.CpuUsagePct.HasValue ? $"{Math.Round(_metrics.CpuUsagePct.Value):0}%" : "--%")}";
+        DrawPillMetric("CPU", cpuS, secBrush, TextMainBrush, 108);
+
+        if (_metrics.RamUsedGb.HasValue)
+        {
+            DrawPillMetric("RAM", $"{_metrics.RamUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)} GB", mutedBrush, TextMainBrush, 86);
+        }
+
+        if (x + 74 <= bounds.Width - rightReserve)
+        {
+            var micR = new Rectangle(x, cy - 12, 66, 24);
+            DrawActionLink(g, micR, _metrics.IsMicMuted ? "Mic Off" : "Mic On",
+                _metrics.IsMicMuted ? Color.FromArgb(245, 88, 96) : palette.Primary,
+                _metrics.IsMicMuted, () => ToggleMicMuteRequested?.Invoke());
+            x += 74;
+        }
+
+        if (x + 170 <= bounds.Width - rightReserve)
+        {
+            DrawVectorIconButton(g, new Rectangle(x, cy - 11, 24, 22), palette.Primary, false, DrawPrevIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PREV_TRACK));
+            DrawVectorIconButton(g, new Rectangle(x + 26, cy - 11, 24, 22), Color.FromArgb(0x1D, 0xB9, 0x54), true, DrawPlayPauseIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PLAY_PAUSE));
+            DrawVectorIconButton(g, new Rectangle(x + 52, cy - 11, 24, 22), palette.Primary, false, DrawNextIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_NEXT_TRACK));
+            int availTrackW = (bounds.Width - rightReserve) - (x + 82);
+            if (availTrackW >= 60)
+            {
+                using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center };
+                g.DrawString(_spotifyTrack, lblFont, _spotifyRunning ? TextMainBrush : mutedBrush, new RectangleF(x + 82, 6, availTrackW, bounds.Height - 12), sf);
+            }
+        }
+
+        var closeRect = new Rectangle(bounds.Width - 34, cy - 13, 26, 26);
+        var expRect = new Rectangle(closeRect.Left - 62, cy - 13, 56, 26);
+        var pinRect = new Rectangle(expRect.Left - 42, cy - 13, 38, 26);
+        DrawActionLink(g, pinRect, "Pin", palette.Primary, TopMost, () => { TopMost = !TopMost; Invalidate(); });
+        DrawActionLink(g, expRect, "Full", palette.Secondary, false, ToggleMiniBarDockMode);
+        DrawWindowGlyph(g, closeRect, "close", Color.FromArgb(230, 88, 94), true, Hide);
+    }
+
+    private void EnsureValidCardOrder()
+    {
+        if (_settings.DashboardCardOrder is null || _settings.DashboardCardOrder.Count != 4 ||
+            !_settings.DashboardCardOrder.Contains(0) || !_settings.DashboardCardOrder.Contains(1) ||
+            !_settings.DashboardCardOrder.Contains(2) || !_settings.DashboardCardOrder.Contains(3))
+        {
+            _settings.DashboardCardOrder = [0, 1, 2, 3];
+        }
+    }
+
+    private int FindCardIdAt(Point pt)
+    {
+        for (int i = 0; i < _cardSlotRects.Count; i++)
+        {
+            if (_cardSlotRects[i].Bounds.Contains(pt)) return _cardSlotRects[i].CardId;
+        }
+        return -1;
+    }
+
+    private void SwapCardOrder(int cardA, int cardB)
+    {
+        EnsureValidCardOrder();
+        int idxA = _settings.DashboardCardOrder.IndexOf(cardA);
+        int idxB = _settings.DashboardCardOrder.IndexOf(cardB);
+        if (idxA >= 0 && idxB >= 0 && idxA != idxB)
+        {
+            (_settings.DashboardCardOrder[idxA], _settings.DashboardCardOrder[idxB]) =
+                (_settings.DashboardCardOrder[idxB], _settings.DashboardCardOrder[idxA]);
+            ApplyThemeChange();
+        }
+    }
+
+    private bool IsMainCardEnabled(int cardId) => cardId switch
+    {
+        0 => _settings.DashboardShowFpsCard,
+        1 => _settings.DashboardShowGpuCard,
+        2 => _settings.DashboardShowCpuCard,
+        3 => _settings.DashboardShowRamCard,
+        _ => false
+    };
+
+    private void DrawMainCardById(Graphics g, int cardId, Rectangle rect, DashboardPalette palette)
+    {
+        _cardSlotRects.Add((cardId, rect));
+        switch (cardId)
+        {
+            case 0: DrawStudioFpsButton(g, rect, palette); break;
+            case 1: DrawStudioGpuButton(g, rect, palette); break;
+            case 2: DrawStudioCpuButton(g, rect, palette); break;
+            case 3: DrawStudioRamButton(g, rect, palette); break;
+        }
+
+        if (_isDraggingCard && _dragCardId >= 0)
+        {
+            bool isSource = _dragCardId == cardId;
+            bool isDropTarget = !isSource && rect.Contains(_mousePos);
+            if (isSource || isDropTarget)
+            {
+                using var hlPen = new Pen(isDropTarget ? palette.Secondary : Color.FromArgb(140, palette.Primary), isDropTarget ? 2.2f : 1.4f);
+                if (isSource) hlPen.DashStyle = DashStyle.Dash;
+                g.DrawRectangle(hlPen, rect.Left + 1, rect.Top + 1, rect.Width - 3, rect.Height - 3);
+            }
+        }
+    }
+
+    private void DrawMatchRecapBanner(Graphics g, Rectangle rect, DashboardPalette palette)
+    {
+        if (_activeRecap is null) return;
+        var r = _activeRecap;
+        DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(140, palette.Primary));
+
+        using var tagFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var mainFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var primBrush = new SolidBrush(palette.Primary);
+        using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+
+        string delta = string.Empty;
+        if (r.PrevSessionAvgFps is > 0 and int prev)
+        {
+            int d = r.AvgFps - prev;
+            delta = d >= 0 ? $" (+{d} vs prev)" : $" ({d} vs prev)";
+        }
+
+        string gpuS = r.PeakGpuTempC.HasValue ? $" \u00B7 GPU {Math.Round(r.PeakGpuTempC.Value):0}\u00B0C" : string.Empty;
+        string cpuS = r.PeakCpuTempC.HasValue ? $" \u00B7 CPU {Math.Round(r.PeakCpuTempC.Value):0}\u00B0C" : string.Empty;
+        string summary = $"{r.GameName} ({r.Duration:mm\\:ss})  \u2014  AVG {r.AvgFps} FPS{delta}  \u00B7  1% {r.OnePctLow}  \u00B7  0.1% {r.PointOnePctLow}{gpuS}{cpuS}";
+
+        int btnX = rect.Right - 34;
+        DrawWindowGlyph(g, new Rectangle(btnX, rect.Top + (rect.Height - 24) / 2, 24, 24), "close", TextMutedColor, false, () =>
+        {
+            _recapVisible = false;
+            Invalidate();
+        });
+
+        int shareW = 84;
+        var shareRect = new Rectangle(btnX - shareW - 8, rect.Top + (rect.Height - 26) / 2, shareW, 26);
+        bool cardFlash = Environment.TickCount64 < _cardCopiedFlashUntilMs;
+        DrawActionLink(g, shareRect, cardFlash ? "Copied!" : "Share PNG", palette.Primary, true, ExportBenchmarkCardToClipboard);
+
+        g.DrawString("MATCH RECAP", tagFont, primBrush, rect.Left + 14, rect.Top + 7);
+        g.DrawString(summary, mainFont, TextMainBrush, new RectangleF(rect.Left + 14, rect.Top + 22, Math.Max(80, shareRect.Left - rect.Left - 24), 20), sf);
+    }
+
+    private void ExportBenchmarkCardToClipboard()
+    {
+        int avg = _fpsSamples > 0 ? (int)Math.Round(_fpsSum / (double)_fpsSamples) : (_metrics.Fps ?? 0);
+        string? saved = Services.BenchmarkCardRenderer.RenderAndCopyToClipboard(
+            _metrics,
+            _activeRecap,
+            _fpsHistory.ToArray(),
+            avg,
+            _onePctLowFps,
+            _pointOnePctLowFps,
+            _maxFps,
+            _sessionClock.Elapsed,
+            _settings.ResolveDashboardPalette());
+        if (!string.IsNullOrEmpty(saved))
+        {
+            _cardCopiedFlashUntilMs = Environment.TickCount64 + 1800;
+            Services.AudioCueService.PlayScreenshot(_settings.AudioFeedbackEnabled);
+            Invalidate();
+        }
+    }
+
     // =========================================================================
     // STUDIO VIEW (CUSTOM SPRITES + INTERACTIVE METRIC BUTTONS + SPOTIFY DECK)
     // =========================================================================
     private void DrawStudioView(Graphics g, Rectangle area, DashboardPalette palette, bool portrait)
     {
         const int gap = 12;
+        EnsureValidCardOrder();
+
+        var orderedCards = new List<int>(4);
+        foreach (int cid in _settings.DashboardCardOrder)
+        {
+            if (IsMainCardEnabled(cid)) orderedCards.Add(cid);
+        }
+
+        int curY = area.Top;
+        if (_recapVisible && _activeRecap is not null && area.Height >= 460)
+        {
+            DrawMatchRecapBanner(g, new Rectangle(area.Left, curY, area.Width, 46), palette);
+            curY += 46 + gap;
+            area = new Rectangle(area.Left, curY, area.Width, area.Bottom - curY);
+        }
 
         if (portrait)
         {
-            int fpsH = Math.Max(150, (int)(area.Height * 0.28));
-            int metricH = Math.Max(110, (int)(area.Height * 0.20));
-            int spotifyH = 88;
+            int fpsH = Math.Max(144, (int)(area.Height * 0.27));
+            int metricH = Math.Max(108, (int)(area.Height * 0.20));
+            int spotifyH = 96;
             int y = area.Top;
 
-            DrawStudioFpsButton(g, new Rectangle(area.Left, y, area.Width, fpsH), palette);
-            y += fpsH + gap;
+            if (orderedCards.Count > 0)
+            {
+                DrawMainCardById(g, orderedCards[0], new Rectangle(area.Left, y, area.Width, fpsH), palette);
+                y += fpsH + gap;
+            }
 
-            int halfW = (area.Width - gap) / 2;
-            DrawStudioGpuButton(g, new Rectangle(area.Left, y, halfW, metricH), palette);
-            DrawStudioCpuButton(g, new Rectangle(area.Left + halfW + gap, y, area.Width - halfW - gap, metricH), palette);
-            y += metricH + gap;
+            if (orderedCards.Count >= 3)
+            {
+                int halfW = (area.Width - gap) / 2;
+                DrawMainCardById(g, orderedCards[1], new Rectangle(area.Left, y, halfW, metricH), palette);
+                DrawMainCardById(g, orderedCards[2], new Rectangle(area.Left + halfW + gap, y, area.Width - halfW - gap, metricH), palette);
+                y += metricH + gap;
+            }
+            else if (orderedCards.Count == 2)
+            {
+                DrawMainCardById(g, orderedCards[1], new Rectangle(area.Left, y, area.Width, metricH), palette);
+                y += metricH + gap;
+            }
 
-            DrawStudioRamButton(g, new Rectangle(area.Left, y, area.Width, 98), palette);
-            y += 98 + gap;
+            if (orderedCards.Count >= 4)
+            {
+                DrawMainCardById(g, orderedCards[3], new Rectangle(area.Left, y, area.Width, 96), palette);
+                y += 96 + gap;
+            }
 
             if (_settings.WidgetSpotifyEnabled && y + spotifyH <= area.Bottom)
             {
@@ -1077,30 +1487,27 @@ public sealed class DashboardForm : Form
             return;
         }
 
-        // Landscape Dashboard Layout:
-        bool showFps = _settings.DashboardShowFpsCard;
-        var row2Cards = new List<Action<Rectangle>>(3);
-        if (_settings.DashboardShowGpuCard) row2Cards.Add(r => DrawStudioGpuButton(g, r, palette));
-        if (_settings.DashboardShowCpuCard) row2Cards.Add(r => DrawStudioCpuButton(g, r, palette));
-        if (_settings.DashboardShowRamCard) row2Cards.Add(r => DrawStudioRamButton(g, r, palette));
+        // Landscape Dashboard Layout (respects custom drag/reorder DashboardCardOrder):
+        bool hasHero = orderedCards.Count > 0;
+        int row2Count = Math.Max(0, orderedCards.Count - 1);
 
-        int curY = area.Top;
-        int row1H = showFps ? Math.Max(158, (int)(area.Height * 0.36)) : 0;
-        int row2H = row2Cards.Count > 0 ? Math.Max(152, (int)(area.Height * (showFps ? 0.36 : 0.56))) : 0;
+        curY = area.Top;
+        int row1H = hasHero ? Math.Max(154, (int)(area.Height * (row2Count > 0 ? 0.36 : 0.68))) : 0;
+        int row2H = row2Count > 0 ? Math.Max(148, (int)(area.Height * 0.36)) : 0;
 
-        if (showFps)
+        if (hasHero)
         {
-            DrawStudioFpsButton(g, new Rectangle(area.Left, curY, area.Width, row1H), palette);
+            DrawMainCardById(g, orderedCards[0], new Rectangle(area.Left, curY, area.Width, row1H), palette);
             curY += row1H + gap;
         }
 
-        if (row2Cards.Count > 0)
+        if (row2Count > 0)
         {
-            int cardW = (area.Width - gap * (row2Cards.Count - 1)) / row2Cards.Count;
-            for (int i = 0; i < row2Cards.Count; i++)
+            int cardW = (area.Width - gap * (row2Count - 1)) / row2Count;
+            for (int i = 0; i < row2Count; i++)
             {
-                int cw = i == row2Cards.Count - 1 ? area.Right - (area.Left + (cardW + gap) * i) : cardW;
-                row2Cards[i](new Rectangle(area.Left + (cardW + gap) * i, curY, cw, row2H));
+                int cw = i == row2Count - 1 ? area.Right - (area.Left + (cardW + gap) * i) : cardW;
+                DrawMainCardById(g, orderedCards[i + 1], new Rectangle(area.Left + (cardW + gap) * i, curY, cw, row2H), palette);
             }
             curY += row2H + gap;
         }
@@ -1112,9 +1519,10 @@ public sealed class DashboardForm : Form
         {
             var bottomWidgets = new List<(int Weight, Action<Rectangle> Draw)>();
             if (_settings.WidgetSpotifyEnabled) bottomWidgets.Add((52, r => DrawSpotifyDeck(g, r, palette)));
-            if (_settings.WidgetActiveAppEnabled) bottomWidgets.Add((26, r => DrawTargetWidget(g, r, palette)));
-            if (_settings.WidgetClockEnabled) bottomWidgets.Add((22, r => DrawClockWidget(g, r, palette)));
-            if (_settings.WidgetNetworkEnabled) bottomWidgets.Add((22, r => DrawNetworkWidget(g, r, palette)));
+            if (_settings.WidgetActiveAppEnabled) bottomWidgets.Add((24, r => DrawTargetWidget(g, r, palette)));
+            if (_settings.WidgetClockEnabled) bottomWidgets.Add((23, r => DrawClockWidget(g, r, palette)));
+            if (_settings.WidgetNetworkEnabled) bottomWidgets.Add((21, r => DrawNetworkWidget(g, r, palette)));
+            if (_settings.WidgetStorageEnabled) bottomWidgets.Add((22, r => DrawStorageWidget(g, r, palette)));
 
             if (bottomWidgets.Count > 0)
             {
@@ -1205,11 +1613,14 @@ public sealed class DashboardForm : Form
         if (_settings.WidgetFpsStatsEnabled && graphW >= 130)
         {
             string lowS = _onePctLowFps == 0 ? "--" : _onePctLowFps.ToString(CultureInfo.InvariantCulture);
+            string low01S = _pointOnePctLowFps == 0 ? "--" : _pointOnePctLowFps.ToString(CultureInfo.InvariantCulture);
             string minS = _minFps == int.MaxValue ? "--" : _minFps.ToString(CultureInfo.InvariantCulture);
             string avgS = _fpsSamples == 0 ? "--" : ((int)Math.Round(_fpsSum / (double)_fpsSamples)).ToString(CultureInfo.InvariantCulture);
             string maxS = _maxFps == 0 ? "--" : _maxFps.ToString(CultureInfo.InvariantCulture);
 
-            string statsText = $"1% {lowS}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}";
+            string statsText = graphW >= 320
+                ? $"1% {lowS}  \u00B7  0.1% {low01S}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}"
+                : $"1% {lowS}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}";
             using var stFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var stSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             int topAvailW = (hudLeft - 10) - graphX;
@@ -1293,6 +1704,29 @@ public sealed class DashboardForm : Form
         {
             using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             g.DrawString(gpuSub, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, gpuMaxTextW, Px(16)), titleSf);
+            subY += Px(16);
+        }
+
+        if (subY + Px(14) <= rect.Bottom - 34)
+        {
+            var extras = new List<string>(4);
+            if (_metrics.GpuVramUsedGb.HasValue)
+            {
+                string vr = _metrics.GpuVramTotalGb is > 0f
+                    ? $"VRAM {_metrics.GpuVramUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)}/{Math.Round(_metrics.GpuVramTotalGb.Value):0}G"
+                    : $"VRAM {_metrics.GpuVramUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)}G";
+                extras.Add(vr);
+            }
+            if (_metrics.GpuPowerW.HasValue) extras.Add($"{Math.Round(_metrics.GpuPowerW.Value):0}W");
+            if (_metrics.GpuClockMhz.HasValue) extras.Add($"{Math.Round(_metrics.GpuClockMhz.Value):0} MHz");
+            if (_metrics.GpuFanPct.HasValue) extras.Add($"Fan {Math.Round(_metrics.GpuFanPct.Value):0}%");
+
+            if (extras.Count > 0)
+            {
+                using var exFont = new Font("Arial", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var secBr = new SolidBrush(palette.Secondary);
+                g.DrawString(string.Join(" \u00B7 ", extras), exFont, secBr, new RectangleF(rect.Left + 16, subY, gpuMaxTextW, Px(15)), titleSf);
+            }
         }
 
         DrawMetricLoadBar(g, rect, "UTILIZATION", _metrics.GpuUsagePct, _smoothedGpuLoad, palette.Primary);
@@ -1361,6 +1795,17 @@ public sealed class DashboardForm : Form
             using var muted = new SolidBrush(TextMutedColor);
             string cpuSub = _metrics.CpuTempC.HasValue ? _metrics.CpuName : $"{_metrics.CpuName} \u00B7 No Sensor";
             g.DrawString(cpuSub, subFont, muted, new RectangleF(rect.Left + 16, subY, cpuMaxTextW, Px(16)), titleSf);
+            subY += Px(16);
+
+            if (subY + Px(14) <= rect.Bottom - 34 && (_metrics.CpuPowerW.HasValue || _metrics.CpuClockMhz.HasValue))
+            {
+                var cExtras = new List<string>(2);
+                if (_metrics.CpuPowerW.HasValue) cExtras.Add($"{Math.Round(_metrics.CpuPowerW.Value):0}W");
+                if (_metrics.CpuClockMhz.HasValue) cExtras.Add($"{Math.Round(_metrics.CpuClockMhz.Value):0} MHz");
+                using var exFont = new Font("Arial", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var primBr = new SolidBrush(palette.Primary);
+                g.DrawString(string.Join(" \u00B7 ", cExtras), exFont, primBr, new RectangleF(rect.Left + 16, subY, cpuMaxTextW, Px(15)), titleSf);
+            }
         }
 
         DrawMetricLoadBar(g, rect, "LOAD", _metrics.CpuUsagePct, _smoothedCpuLoad, palette.Secondary);
@@ -1654,6 +2099,13 @@ public sealed class DashboardForm : Form
     private void DrawSpotifyDeck(Graphics g, Rectangle rect, DashboardPalette palette)
     {
         Color spotifyGreen = Color.FromArgb(255, 0x1D, 0xB9, 0x54);
+        Color chanAccent = _activeMixerChannel switch
+        {
+            AudioMixerChannel.Game => palette.Primary,
+            AudioMixerChannel.Discord => Color.FromArgb(255, 88, 101, 242),
+            AudioMixerChannel.Browser => palette.Secondary,
+            _ => spotifyGreen
+        };
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
         bool showArt = _sprVinyl is not null && rect.Width >= 290 && rect.Height >= 78;
@@ -1672,25 +2124,27 @@ public sealed class DashboardForm : Form
             g.Restore(st);
         }
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var trackFont = new Font("Arial", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var volFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var trackFont = new Font("Arial", Px(13.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var volFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var chanBrush = new SolidBrush(chanAccent);
         using var greenBrush = new SolidBrush(spotifyGreen);
         using var mutedBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
-        string displayTrack = _spotifyRunning ? _spotifyTrack : "Open Spotify to play";
-        int pickW = (int)Px(78);
-        int sysW = rect.Width >= 340 ? (int)Px(68) : 0;
-        int pickH = (int)Px(24);
-        var pickRect = new Rectangle(rect.Right - pickW - 10, rect.Top + 8, pickW, pickH);
-        DrawActionLink(g, pickRect, "Pick Song", spotifyGreen, false, OpenSpotifySongPicker);
+        string displayTrack = _spotifyTrack;
+        int pickW = (int)Px(68);
+        int sysW = rect.Width >= 330 ? (int)Px(62) : 0;
+        int micW = rect.Width >= 400 ? (int)Px(58) : 0;
+        int pickH = (int)Px(22);
+        var pickRect = new Rectangle(rect.Right - pickW - 10, rect.Top + 7, pickW, pickH);
+        DrawActionLink(g, pickRect, "Songs", spotifyGreen, false, OpenSpotifySongPicker);
 
-        int titleRightLimit = pickRect.Left - 8;
+        int titleRightLimit = pickRect.Left - 6;
         if (sysW > 0)
         {
-            _sysVolRect = new Rectangle(pickRect.Left - sysW - 6, rect.Top + 8, sysW, pickH);
-            string sysTxt = _sysMuted ? "Sys Mute" : $"Sys {(int)Math.Round(_sysVolume * 100)}%";
+            _sysVolRect = new Rectangle(pickRect.Left - sysW - 4, rect.Top + 7, sysW, pickH);
+            string sysTxt = _sysMuted ? "Sys Off" : $"Sys {(int)Math.Round(_sysVolume * 100)}%";
             DrawActionLink(g, _sysVolRect, sysTxt, _sysMuted ? Color.FromArgb(240, 88, 96) : palette.Secondary, _sysMuted, () =>
             {
                 if (SpotifyAudioMixer.ToggleMasterMute())
@@ -1700,32 +2154,76 @@ public sealed class DashboardForm : Form
                     Invalidate();
                 }
             });
-            titleRightLimit = _sysVolRect.Left - 8;
+            titleRightLimit = _sysVolRect.Left - 6;
         }
 
-        g.DrawString("SPOTIFY", lblFont, greenBrush, contentX, rect.Top + 10, StringFormat.GenericTypographic);
-        float songY = rect.Top + 12 + Px(16);
-        g.DrawString(displayTrack, trackFont, _spotifyRunning ? TextMainBrush : mutedBrush,
-            new RectangleF(contentX, songY, Math.Max(60, titleRightLimit - contentX), Math.Max(Px(24), trackFont.Height + 4)), sf);
-
-        int btnY = rect.Bottom - 29;
-        int btnW = 28;
-        int btnH = 22;
-        DrawVectorIconButton(g, new Rectangle(contentX - 4, btnY, btnW, btnH), palette.Primary, false, DrawPrevIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PREV_TRACK));
-        DrawVectorIconButton(g, new Rectangle(contentX + 26, btnY, btnW, btnH), spotifyGreen, true, DrawPlayPauseIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PLAY_PAUSE));
-        DrawVectorIconButton(g, new Rectangle(contentX + 56, btnY, btnW, btnH), palette.Primary, false, DrawNextIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_NEXT_TRACK));
-
-        int muteX = contentX + 90;
-        if (rect.Right - muteX >= 95)
+        if (micW > 0)
         {
-            var muteRect = new Rectangle(muteX, btnY, 26, btnH);
-            DrawVectorIconButton(g, muteRect, _spotifyMuted ? Color.FromArgb(240, 88, 96) : spotifyGreen, false,
-                (gr, r, c) => DrawSpeakerIcon(gr, r, c, _spotifyMuted),
-                () => { if (SpotifyAudioMixer.ToggleMute()) _spotifyMuted = !_spotifyMuted; });
+            var micRect = new Rectangle(_sysVolRect.Left - micW - 4, rect.Top + 7, micW, pickH);
+            DrawActionLink(g, micRect, _metrics.IsMicMuted ? "Mic Off" : "Mic On",
+                _metrics.IsMicMuted ? Color.FromArgb(245, 88, 96) : palette.Primary,
+                _metrics.IsMicMuted, () => ToggleMicMuteRequested?.Invoke());
+            titleRightLimit = micRect.Left - 6;
+        }
 
-            int pctW = 36;
+        g.DrawString(_mediaSourceLabel, lblFont, greenBrush, contentX, rect.Top + 9, StringFormat.GenericTypographic);
+        float songY = rect.Top + 10 + Px(15);
+        g.DrawString(displayTrack, trackFont, _spotifyRunning ? TextMainBrush : mutedBrush,
+            new RectangleF(contentX, songY, Math.Max(50, titleRightLimit - contentX), Math.Max(Px(20), trackFont.Height + 2)), sf);
+
+        // Sonar Per-App Mixer Channel Tabs (Music | Game | Discord | Web) when height >= 98
+        int btnY = rect.Bottom - 27;
+        if (rect.Height >= 98 && rect.Width >= 320)
+        {
+            int chY = rect.Bottom - 50;
+            (AudioMixerChannel Ch, string Name)[] chans =
+            [
+                (AudioMixerChannel.Music, "Music"),
+                (AudioMixerChannel.Game, "Game"),
+                (AudioMixerChannel.Discord, "Discord"),
+                (AudioMixerChannel.Browser, "Web")
+            ];
+            int chW = Math.Min((int)Px(56), (rect.Right - contentX - 18) / 4);
+            for (int i = 0; i < chans.Length; i++)
+            {
+                AudioMixerChannel c = chans[i].Ch;
+                bool act = _activeMixerChannel == c;
+                var cr = new Rectangle(contentX + i * (chW + 4), chY, chW, 19);
+                DrawActionLink(g, cr, chans[i].Name, chanAccent, act, () =>
+                {
+                    _activeMixerChannel = c;
+                    _lastSpotifyPollMs = -5000;
+                    PollSpotifyTitleIfNeeded();
+                    Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+                    Invalidate();
+                });
+            }
+        }
+
+        int btnW = 26;
+        int btnH = 21;
+        DrawVectorIconButton(g, new Rectangle(contentX - 4, btnY, btnW, btnH), palette.Primary, false, DrawPrevIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PREV_TRACK));
+        DrawVectorIconButton(g, new Rectangle(contentX + 24, btnY, btnW, btnH), spotifyGreen, true, DrawPlayPauseIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_PLAY_PAUSE));
+        DrawVectorIconButton(g, new Rectangle(contentX + 52, btnY, btnW, btnH), palette.Primary, false, DrawNextIcon, () => SendMediaKey(NativeMethods.VK_MEDIA_NEXT_TRACK));
+
+        int muteX = contentX + 84;
+        if (rect.Right - muteX >= 92)
+        {
+            var muteRect = new Rectangle(muteX, btnY, 24, btnH);
+            DrawVectorIconButton(g, muteRect, _spotifyMuted ? Color.FromArgb(240, 88, 96) : chanAccent, false,
+                (gr, r, c) => DrawSpeakerIcon(gr, r, c, _spotifyMuted),
+                () =>
+                {
+                    if (SpotifyAudioMixer.ToggleChannelMute(_activeMixerChannel, _metrics.ActiveProcessName))
+                    {
+                        _spotifyMuted = !_spotifyMuted;
+                        Invalidate();
+                    }
+                });
+
+            int pctW = 38;
             int trackX = muteRect.Right + 6;
-            int trackW = Math.Max(36, rect.Right - trackX - pctW - 12);
+            int trackW = Math.Max(34, rect.Right - trackX - pctW - 10);
             int trackY = btnY + 8;
 
             _spotifyVolTrackRect = new Rectangle(trackX - 4, btnY, trackW + 8, btnH);
@@ -1733,18 +2231,18 @@ public sealed class DashboardForm : Form
             using var trackBg = new SolidBrush(_settings.IsDayMode ? Color.FromArgb(203, 213, 225) : Color.FromArgb(32, 40, 54));
             g.FillPath(trackBg, trackPath);
 
-            float effVol = _spotifyMuted ? 0f : _spotifyVolume;
+            float effVol = (!_channelHasSession || _spotifyMuted) ? 0f : _spotifyVolume;
             int fillW = (int)(trackW * Math.Clamp(effVol, 0f, 1f));
             if (fillW >= 4)
             {
                 using var fillPath = CreateRoundedRect(new RectangleF(trackX, trackY, fillW, 6), 3f);
-                g.FillPath(greenBrush, fillPath);
+                g.FillPath(chanBrush, fillPath);
             }
 
             float thumbX = Math.Clamp(trackX + fillW - 5, trackX - 2, trackX + trackW - 8);
             g.FillEllipse(Brushes.White, thumbX, trackY - 2, 10, 10);
 
-            string volPct = _spotifyMuted ? "MUTE" : $"{(int)Math.Round(_spotifyVolume * 100)}%";
+            string volPct = !_channelHasSession ? "IDLE" : (_spotifyMuted ? "MUTE" : $"{(int)Math.Round(_spotifyVolume * 100)}%");
             using var rSf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
             g.DrawString(volPct, volFont, mutedBrush, new RectangleF(trackX + trackW + 4, btnY, pctW, btnH), rSf);
         }
@@ -1784,19 +2282,66 @@ public sealed class DashboardForm : Form
     {
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var timeFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.22f, rect.Width * 0.165f), Px(13f), Px(28f)), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var muted = new SolidBrush(Color.FromArgb(145, 160, 180));
-        using var acc = new SolidBrush(palette.Secondary);
+        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var timeFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.21f, rect.Width * 0.16f), Px(13f), Px(26f)), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var muted = new SolidBrush(TextMutedColor);
+        using var acc = new SolidBrush(_stopwatchRunning ? palette.Primary : palette.Secondary);
 
-        g.DrawString("SESSION CLOCK", lblFont, muted, rect.Left + 16, rect.Top + 12);
-        g.DrawString(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture), timeFont, TextMainBrush, rect.Left + 16, rect.Top + 30);
+        g.DrawString("CLOCK", lblFont, muted, rect.Left + 14, rect.Top + 11);
+        if (rect.Width >= 148)
+        {
+            int rstW = _stopwatchElapsed.TotalMilliseconds > 0 ? 32 : 0;
+            if (rstW > 0)
+            {
+                DrawActionLink(g, new Rectangle(rect.Right - 38, rect.Top + 8, 30, 19), "Rst", palette.Secondary, false, () => ResetStopwatchRequested?.Invoke());
+            }
+            DrawActionLink(g, new Rectangle(rect.Right - 44 - rstW, rect.Top + 8, 36, 19),
+                _stopwatchRunning ? "Stop" : "Tmr", palette.Primary, _stopwatchRunning, () => ToggleStopwatchRequested?.Invoke());
+        }
+
+        g.DrawString(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture), timeFont, TextMainBrush, rect.Left + 14, rect.Top + 30);
 
         if (rect.Height >= 76)
         {
-            TimeSpan up = _sessionClock.Elapsed;
-            g.DrawString($"UPTIME {up:hh\\:mm\\:ss}", subFont, acc, rect.Left + 16, rect.Bottom - 24);
+            if (_stopwatchRunning || _stopwatchElapsed.TotalMilliseconds > 0)
+            {
+                string swTxt = _stopwatchElapsed.TotalHours >= 1
+                    ? _stopwatchElapsed.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture)
+                    : _stopwatchElapsed.ToString(@"mm\:ss\.f", CultureInfo.InvariantCulture);
+                g.DrawString($"TMR {swTxt}", subFont, acc, rect.Left + 14, rect.Bottom - 23);
+            }
+            else
+            {
+                TimeSpan up = _sessionClock.Elapsed;
+                g.DrawString($"UPTIME {up:hh\\:mm\\:ss}", subFont, acc, rect.Left + 14, rect.Bottom - 23);
+            }
+        }
+    }
+
+    private void DrawStorageWidget(Graphics g, Rectangle rect, DashboardPalette palette)
+    {
+        DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
+
+        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.20f, rect.Width * 0.14f), Px(13f), Px(24f)), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var muted = new SolidBrush(TextMutedColor);
+        using var acc = new SolidBrush(palette.Primary);
+
+        string drv = string.IsNullOrWhiteSpace(_metrics.DriveLabel) ? "SSD" : $"SSD ({_metrics.DriveLabel})";
+        g.DrawString(drv, lblFont, muted, rect.Left + 14, rect.Top + 11);
+
+        string freeTxt = _metrics.DriveFreeGb.HasValue
+            ? $"{Math.Round(_metrics.DriveFreeGb.Value):0} GB"
+            : "-- GB";
+        g.DrawString(freeTxt, valFont, TextMainBrush, rect.Left + 14, rect.Top + 30);
+
+        if (rect.Height >= 76)
+        {
+            string tot = _metrics.DriveTotalGb.HasValue ? $"FREE / {Math.Round(_metrics.DriveTotalGb.Value):0}G" : "FREE";
+            string tmp = _metrics.SsdTempC.HasValue ? $" \u00B7 {FormatTempDashboard(_metrics.SsdTempC)}" : string.Empty;
+            g.DrawString($"{tot}{tmp}", subFont, acc, rect.Left + 14, rect.Bottom - 23);
         }
     }
 
@@ -2048,6 +2593,23 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
+        DrawToggleListRow(g, x, y, w, "Auto Game-Boost (RAM & Background Priority)", "Trims browser/launcher RAM and throttles background helpers on game launch", _settings.AutoGameBoostEnabled, palette.Primary, () =>
+        {
+            _settings.AutoGameBoostEnabled = !_settings.AutoGameBoostEnabled;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
+        DrawToggleListRow(g, x, y, w, "Post-Game Match Recap Banner", "Shows Avg, 1%/0.1% Low, peak temps, and session delta when a game exits", _settings.ShowMatchRecapOnExit, palette.Secondary, () =>
+        {
+            _settings.ShowMatchRecapOnExit = !_settings.ShowMatchRecapOnExit;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
+        DrawSectionTitle(g, x, y + 6, "CROSSHAIR EDITOR PRO", Color.FromArgb(_settings.CrosshairColorArgb));
+        y += (int)Px(32);
+
         DrawToggleListRow(g, x, y, w, "Custom Center Crosshair", "Anti-cheat safe click-through reticle over games", _settings.CrosshairEnabled, Color.FromArgb(_settings.CrosshairColorArgb), () =>
         {
             _settings.CrosshairEnabled = !_settings.CrosshairEnabled;
@@ -2055,22 +2617,22 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        int stW = (int)Px(204);
-        int szW = (int)Px(76);
-        int colW = (int)Px(88);
-        int totalChW = stW + szW + colW + 16;
-        bool chStack = w < totalChW + 160;
-        DrawSettingRowHeader(g, x, y, chStack ? w : w - totalChW - 14, "Crosshair Style, Size & Color", "Pick reticle shape, scale, and color");
+        int stW = (int)Px(220);
+        int szW = (int)Px(74);
+        int colW = (int)Px(84);
+        int totalChW = stW + szW + colW + 14;
+        bool chStack = w < totalChW + 150;
+        DrawSettingRowHeader(g, x, y, chStack ? w : w - totalChW - 14, "Style, Length & Color", "Dot, Cross, Ring, Chevron, or Pro T-Shape");
         int chCtrlY = chStack ? y + (int)Px(34) : y + 2;
         int chRight = chStack ? x + Math.Min(w, totalChW) : x + w;
         DrawUnderlineTabs(g, new Rectangle(chRight - totalChW, chCtrlY, stW, 24), Color.FromArgb(_settings.CrosshairColorArgb),
-            ["Dot", "Cross", "Ring", "^"], (int)_settings.CrosshairStyle, idx =>
+            ["Dot", "Cross", "Ring", "^", "T"], (int)_settings.CrosshairStyle, idx =>
             {
                 _settings.CrosshairStyle = (CrosshairStyle)idx;
                 ApplyThemeChange();
             });
         int chSzIdx = _settings.CrosshairSizePx <= 8 ? 0 : (_settings.CrosshairSizePx <= 14 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(chRight - colW - szW - 8, chCtrlY, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
+        DrawUnderlineTabs(g, new Rectangle(chRight - colW - szW - 6, chCtrlY, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
         {
             _settings.CrosshairSizePx = idx switch { 0 => 7, 1 => 12, _ => 18 };
             ApplyThemeChange();
@@ -2080,7 +2642,143 @@ public sealed class DashboardForm : Form
             _settings.CrosshairColorArgb = c.ToArgb();
             ApplyThemeChange();
         });
-        return y + (chStack ? (int)Px(68) : rowStep);
+        y += chStack ? (int)Px(68) : rowStep;
+
+        int gapW = (int)Px(116);
+        int thkW = (int)Px(112);
+        int optW = (int)Px(134);
+        int totProW = gapW + thkW + optW + 14;
+        bool proStack = w < totProW + 150;
+        DrawSettingRowHeader(g, x, y, proStack ? w : w - totProW - 14, "Gap, Thickness, Dot & Outline", "Fine-tune center spacing, stroke, dot, and border");
+        int proCtrlY = proStack ? y + (int)Px(34) : y + 2;
+        int proRight = proStack ? x + Math.Min(w, totProW) : x + w;
+        int gapIdx = _settings.CrosshairGapPx <= 1 ? 0 : (_settings.CrosshairGapPx <= 4 ? 1 : 2);
+        DrawUnderlineTabs(g, new Rectangle(proRight - totProW, proCtrlY, gapW, 24), palette.Primary, ["G:0", "G:3", "G:6"], gapIdx, idx =>
+        {
+            _settings.CrosshairGapPx = idx switch { 0 => 0, 1 => 3, _ => 6 };
+            ApplyThemeChange();
+        });
+        int thkIdx = _settings.CrosshairThicknessPx <= 1 ? 0 : (_settings.CrosshairThicknessPx == 2 ? 1 : 2);
+        DrawUnderlineTabs(g, new Rectangle(proRight - optW - thkW - 6, proCtrlY, thkW, 24), palette.Secondary, ["1px", "2px", "3px"], thkIdx, idx =>
+        {
+            _settings.CrosshairThicknessPx = idx + 1;
+            ApplyThemeChange();
+        });
+        DrawMiniSwitchGroup(g, proRight, proCtrlY,
+        [
+            ("Dot", _settings.CrosshairCenterDot, palette.Primary, () => { _settings.CrosshairCenterDot = !_settings.CrosshairCenterDot; ApplyThemeChange(); }),
+            ("Border", _settings.CrosshairOutline, palette.Secondary, () => { _settings.CrosshairOutline = !_settings.CrosshairOutline; ApplyThemeChange(); })
+        ]);
+        y += proStack ? (int)Px(68) : rowStep;
+
+        // Live Crosshair Preview Box + Copy/Import Share Code
+        var pvBox = new Rectangle(x, y, 52, 42);
+        DrawCardSurface(g, pvBox, Color.FromArgb(255, 10, 14, 22), Color.FromArgb(80, palette.Primary));
+        CrosshairForm.DrawCrosshairGraphic(g, pvBox, _settings);
+
+        bool codeFlash = Environment.TickCount64 < _crosshairCodeFlashUntilMs;
+        string codeSub = codeFlash ? _crosshairFlashText : Services.CrosshairCodeHelper.ExportCode(_settings);
+        DrawSettingRowHeader(g, x + 64, y + 2, Math.Max(100, w - 264), "Crosshair Share Code", codeSub);
+        DrawActionLink(g, new Rectangle(x + w - 188, y + 7, 90, 26), "Copy Code", palette.Primary, false, () =>
+        {
+            try
+            {
+                string code = Services.CrosshairCodeHelper.ExportCode(_settings);
+                Clipboard.SetText(code);
+                _crosshairFlashText = $"Copied: {code}";
+                _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2000;
+                Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+                Invalidate();
+            }
+            catch { }
+        });
+        DrawActionLink(g, new Rectangle(x + w - 92, y + 7, 92, 26), "Import...", palette.Secondary, false, () =>
+        {
+            try
+            {
+                string clip = Clipboard.ContainsText() ? Clipboard.GetText() : string.Empty;
+                if (Services.CrosshairCodeHelper.TryImportCode(clip, _settings))
+                {
+                    _crosshairFlashText = "Imported from clipboard!";
+                    _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
+                    ApplyThemeChange();
+                }
+                else
+                {
+                    _crosshairFlashText = "Copy valid HLX-... code first";
+                    _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
+                    Invalidate();
+                }
+            }
+            catch { }
+        });
+        y += (int)Px(54);
+
+        // Custom Hotkey Rebinder
+        DrawSectionTitle(g, x, y + 4, "CUSTOM HOTKEY REBINDER", palette.Secondary);
+        DrawActionLink(g, new Rectangle(x + w - 108, y - 2, 108, 24), "Reset Keys", palette.Secondary, false, () =>
+        {
+            _rebindingHotkeySlot = -1;
+            Services.HotkeyHelper.ResetDefaults(_settings);
+            ApplyThemeChange();
+        });
+        y += (int)Px(30);
+
+        (int Slot, string Title, string Sub)[] hotkeys =
+        [
+            (0, "Toggle In-Game HUD", "Show or hide floating game overlay"),
+            (1, "Capture Screenshot", "Saves PNG to Pictures\\HippoLay Captures"),
+            (2, "Toggle Microphone Mute", "Mutes/unmutes default mic with chime"),
+            (3, "Start / Pause Stopwatch", "In-game & Dashboard cooldown timer"),
+            (4, "Cycle Overlay Color", "Switch between accent & clean white"),
+            (5, "Move Overlay Corner", "Cycle screen corner clockwise"),
+            (6, "Show / Hide Dashboard", "Toggle 2nd-screen studio window")
+        ];
+
+        int hkStep = (int)Px(42);
+        foreach (var hk in hotkeys)
+        {
+            int slot = hk.Slot;
+            bool waiting = _rebindingHotkeySlot == slot;
+            string keyLabel = waiting ? "Press keys..." : Services.HotkeyHelper.Format(GetHotkeySlot(slot));
+            DrawSettingRowHeader(g, x, y, Math.Max(120, w - 148), hk.Title, hk.Sub);
+            DrawActionLink(g, new Rectangle(x + w - 138, y + 3, 138, 26), keyLabel,
+                waiting ? palette.Secondary : palette.Primary, waiting, () =>
+                {
+                    _rebindingHotkeySlot = _rebindingHotkeySlot == slot ? -1 : slot;
+                    Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
+                    Invalidate();
+                });
+            y += hkStep;
+        }
+
+        return y + 8;
+    }
+
+    private int GetHotkeySlot(int slot) => slot switch
+    {
+        0 => _settings.HotkeyToggleHud,
+        1 => _settings.HotkeyScreenshot,
+        2 => _settings.HotkeyMicMute,
+        3 => _settings.HotkeyStopwatch,
+        4 => _settings.HotkeyToggleColor,
+        5 => _settings.HotkeyCycleCorner,
+        6 => _settings.HotkeyToggleDashboard,
+        _ => 0
+    };
+
+    private void AssignHotkeySlot(int slot, int packedKeys)
+    {
+        switch (slot)
+        {
+            case 0: _settings.HotkeyToggleHud = packedKeys; break;
+            case 1: _settings.HotkeyScreenshot = packedKeys; break;
+            case 2: _settings.HotkeyMicMute = packedKeys; break;
+            case 3: _settings.HotkeyStopwatch = packedKeys; break;
+            case 4: _settings.HotkeyToggleColor = packedKeys; break;
+            case 5: _settings.HotkeyCycleCorner = packedKeys; break;
+            case 6: _settings.HotkeyToggleDashboard = packedKeys; break;
+        }
     }
 
     private void DrawSidebarNavItem(Graphics g, Rectangle rect, string label, Color accent, bool active, Action onClick)
@@ -2212,7 +2910,33 @@ public sealed class DashboardForm : Form
         ]);
         y += mStack ? (int)Px(68) : rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Spotify Music & Audio Deck", "Spinning vinyl art, transport, Spotify + System Volume mixer, & Song Picker", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
+        EnsureValidCardOrder();
+        bool ordStack = w < 560;
+        DrawSettingRowHeader(g, x, y, ordStack ? w : w - 270, "Bento Card Order (Drag or Click)", "Click a slot to shift right, or drag cards on Dashboard");
+        int ordY = ordStack ? y + (int)Px(34) : y + 2;
+        int ordW = Math.Min(260, w);
+        int ordLeft = ordStack ? x : x + w - ordW;
+        int chipW = (ordW - 18) / 4;
+        string[] cardNames = ["FPS", "GPU", "CPU", "RAM"];
+        for (int i = 0; i < 4; i++)
+        {
+            int pos = i;
+            int cid = _settings.DashboardCardOrder[pos];
+            DrawActionLink(g, new Rectangle(ordLeft + pos * (chipW + 6), ordY, chipW, 24),
+                $"{pos + 1}.{cardNames[cid]}", pos == 0 ? palette.Primary : palette.Secondary, pos == 0, () =>
+                {
+                    int nextPos = (pos + 1) % 4;
+                    (_settings.DashboardCardOrder[pos], _settings.DashboardCardOrder[nextPos]) =
+                        (_settings.DashboardCardOrder[nextPos], _settings.DashboardCardOrder[pos]);
+                    ApplyThemeChange();
+                });
+        }
+        y += ordStack ? (int)Px(68) : rowStep;
+
+        DrawToggleListRow(g, x, y, w, "Mini-Bar Dock Mode", "Morphs window into a sleek 56px horizontal top/bottom telemetry bar", _settings.MiniBarDockMode, palette.Secondary, ToggleMiniBarDockMode);
+        y += rowStep;
+
+        DrawToggleListRow(g, x, y, w, "Multi-App Audio & Media Deck", "Universal track title (Spotify/YT Music/Apple/VLC) + Game/Discord/Web/Mic mixer", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
         {
             _settings.WidgetSpotifyEnabled = !_settings.WidgetSpotifyEnabled;
             ApplyThemeChange();
@@ -2226,7 +2950,7 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Clock & Session Uptime Widget", "Shows local time and active session timer", _settings.WidgetClockEnabled, palette.Primary, () =>
+        DrawToggleListRow(g, x, y, w, "Clock, Uptime & Stopwatch Widget", "Shows local time, session uptime, and interactive cooldown timer", _settings.WidgetClockEnabled, palette.Primary, () =>
         {
             _settings.WidgetClockEnabled = !_settings.WidgetClockEnabled;
             ApplyThemeChange();
@@ -2236,6 +2960,13 @@ public sealed class DashboardForm : Form
         DrawToggleListRow(g, x, y, w, "Network Throughput Widget", "Live \u2193/\u2191 Mbps bandwidth readout", _settings.WidgetNetworkEnabled, palette.Secondary, () =>
         {
             _settings.WidgetNetworkEnabled = !_settings.WidgetNetworkEnabled;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
+        DrawToggleListRow(g, x, y, w, "SSD Space & Temperature Widget", "System drive free GB and NVMe/SSD temp (15s poll)", _settings.WidgetStorageEnabled, palette.Primary, () =>
+        {
+            _settings.WidgetStorageEnabled = !_settings.WidgetStorageEnabled;
             ApplyThemeChange();
         });
         y += rowStep;
@@ -2330,18 +3061,30 @@ public sealed class DashboardForm : Form
         });
         y += layStack ? stackStep : rowStep;
 
-        bool metStack = w < 690;
-        DrawSettingRowHeader(g, x, y, metStack ? w : Math.Max(140, w - 470), "Visible Metrics", "FPS & Temps default; toggle extras (incl. 1% Low)");
-        DrawMiniSwitchGroup(g, metStack ? x + Math.Min(w, 455) : x + w, metStack ? y + (int)Px(34) : y + 2,
+        bool metStack = w < 640;
+        DrawSettingRowHeader(g, x, y, metStack ? w : Math.Max(140, w - 430), "Core HUD Metrics", "FPS, 1%/0.1% Lows, live frametime graph, temps & RAM");
+        DrawMiniSwitchGroup(g, metStack ? x + Math.Min(w, 415) : x + w, metStack ? y + (int)Px(34) : y + 2,
         [
             ("FPS", _settings.ShowFps, palette.Primary, () => { _settings.ShowFps = !_settings.ShowFps; ApplyThemeChange(); }),
             ("1%", _settings.ShowOnePctLowInOverlay, palette.Secondary, () => { _settings.ShowOnePctLowInOverlay = !_settings.ShowOnePctLowInOverlay; ApplyThemeChange(); }),
+            ("0.1%", _settings.ShowPointOnePctLowInOverlay, palette.Secondary, () => { _settings.ShowPointOnePctLowInOverlay = !_settings.ShowPointOnePctLowInOverlay; ApplyThemeChange(); }),
+            ("Graph", _settings.ShowOverlayFrameGraph, palette.Primary, () => { _settings.ShowOverlayFrameGraph = !_settings.ShowOverlayFrameGraph; ApplyThemeChange(); }),
             ("GPU", _settings.ShowGpu, palette.Primary, () => { _settings.ShowGpu = !_settings.ShowGpu; ApplyThemeChange(); }),
             ("CPU", _settings.ShowCpu, palette.Primary, () => { _settings.ShowCpu = !_settings.ShowCpu; ApplyThemeChange(); }),
-            ("RAM", _settings.ShowRam, palette.Primary, () => { _settings.ShowRam = !_settings.ShowRam; ApplyThemeChange(); }),
+            ("RAM", _settings.ShowRam, palette.Primary, () => { _settings.ShowRam = !_settings.ShowRam; ApplyThemeChange(); })
+        ]);
+        y += metStack ? stackStep : rowStep;
+
+        DrawSettingRowHeader(g, x, y, metStack ? w : Math.Max(140, w - 430), "Pro HUD Extras", "VRAM, Watts, frame ms, network, clock, timer & mic mute");
+        DrawMiniSwitchGroup(g, metStack ? x + Math.Min(w, 415) : x + w, metStack ? y + (int)Px(34) : y + 2,
+        [
+            ("VRAM", _settings.ShowVramInOverlay, palette.Primary, () => { _settings.ShowVramInOverlay = !_settings.ShowVramInOverlay; ApplyThemeChange(); }),
+            ("PWR", _settings.ShowPowerInOverlay, palette.Primary, () => { _settings.ShowPowerInOverlay = !_settings.ShowPowerInOverlay; ApplyThemeChange(); }),
             ("ms", _settings.ShowFrameTimeInOverlay, palette.Secondary, () => { _settings.ShowFrameTimeInOverlay = !_settings.ShowFrameTimeInOverlay; ApplyThemeChange(); }),
             ("Net", _settings.ShowNetworkInOverlay, palette.Secondary, () => { _settings.ShowNetworkInOverlay = !_settings.ShowNetworkInOverlay; ApplyThemeChange(); }),
-            ("Time", _settings.ShowClockInOverlay, palette.Secondary, () => { _settings.ShowClockInOverlay = !_settings.ShowClockInOverlay; ApplyThemeChange(); })
+            ("Time", _settings.ShowClockInOverlay, palette.Secondary, () => { _settings.ShowClockInOverlay = !_settings.ShowClockInOverlay; ApplyThemeChange(); }),
+            ("Tmr", _settings.ShowStopwatchInOverlay, palette.Primary, () => { _settings.ShowStopwatchInOverlay = !_settings.ShowStopwatchInOverlay; ApplyThemeChange(); }),
+            ("Mic", _settings.ShowMicMuteInOverlay, palette.Secondary, () => { _settings.ShowMicMuteInOverlay = !_settings.ShowMicMuteInOverlay; ApplyThemeChange(); })
         ]);
         y += metStack ? stackStep : rowStep;
 
@@ -2428,11 +3171,17 @@ public sealed class DashboardForm : Form
             g.DrawEllipse(guidePen, cx - 10, cy - 10, 20, 20);
         }
 
-        using (var hintFont = new Font("Arial", Math.Max(8f, scr.Height * 0.068f), FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var hintBrush = new SolidBrush(Color.FromArgb(72, 160, 178, 200)))
-        using (var hintSf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        using (var hintFont = new Font("Arial", Math.Max(8f, scr.Height * 0.064f), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var hintBrush = new SolidBrush(Color.FromArgb(65, 160, 178, 200)))
         {
-            g.DrawString("CLICK CORNER TO POSITION", hintFont, hintBrush, scr, hintSf);
+            bool hudTop = _settings.Corner is OverlayCorner.TopLeft or OverlayCorner.TopRight;
+            using var hintSf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = hudTop ? StringAlignment.Far : StringAlignment.Near
+            };
+            var hintBox = new RectangleF(scr.Left + 8, scr.Top + 6, scr.Width - 16, scr.Height - 12);
+            g.DrawString("CLICK ANY CORNER TO POSITION", hintFont, hintBrush, hintBox, hintSf);
         }
 
         // 4 clickable corner hitboxes
@@ -2491,6 +3240,22 @@ public sealed class DashboardForm : Form
         }
         g.DrawString(pvText, pvFont, pvShadow, new RectangleF(textBox.X + 1, textBox.Y + 1, textBox.Width, textBox.Height), pvSf);
         g.DrawString(pvText, pvFont, pvBrush, textBox, pvSf);
+
+        if (_settings.ShowOverlayFrameGraph)
+        {
+            SizeF tSz = g.MeasureString(pvText, pvFont, (int)textBox.Width, pvSf);
+            float gw = Math.Clamp(tSz.Width, 72f, 128f);
+            float gx = isRight ? textBox.Right - gw : textBox.Left;
+            float gy = isBottom ? Math.Max(scr.Top + 6, textBox.Bottom - tSz.Height - 16f) : Math.Min(scr.Bottom - 16f, textBox.Top + tSz.Height + 3f);
+            var pts = new PointF[16];
+            for (int i = 0; i < pts.Length; i++)
+            {
+                float spike = (i == 9) ? 0.72f : (0.25f + (float)Math.Sin(i * 0.8) * 0.08f);
+                pts[i] = new PointF(gx + (i / 15f) * gw, gy + 12f - spike * 12f);
+            }
+            using var gPen = new Pen(_settings.ResolveTextColor(), 1.4f);
+            g.DrawLines(gPen, pts);
+        }
     }
 
     private int DrawPerformanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
@@ -2655,6 +3420,7 @@ public sealed class DashboardForm : Form
         _fpsSum = 0;
         _fpsSamples = 0;
         _onePctLowFps = 0;
+        _pointOnePctLowFps = 0;
         _fpsSessionSamples.Clear();
     }
 
@@ -2665,6 +3431,7 @@ public sealed class DashboardForm : Form
         _fpsSum = 0;
         _fpsSamples = 0;
         _onePctLowFps = 0;
+        _pointOnePctLowFps = 0;
         _fpsSessionSamples.Clear();
         _fpsHistory.Clear();
         _gpuHistory.Clear();
@@ -3156,6 +3923,7 @@ public sealed class DashboardForm : Form
         _fpsSum = 0;
         _fpsSamples = 0;
         _onePctLowFps = 0;
+        _pointOnePctLowFps = 0;
         _fpsSessionSamples.Clear();
         Invalidate();
     }
@@ -3174,34 +3942,23 @@ public sealed class DashboardForm : Form
                 _sysMuted = sysMuted;
             }
 
-            Process[] procs = Process.GetProcessesByName("Spotify");
-            string? foundTitle = null;
-            bool running = procs.Length > 0;
-            foreach (Process p in procs)
-            {
-                try { if (!string.IsNullOrWhiteSpace(p.MainWindowTitle)) { foundTitle = p.MainWindowTitle; break; } }
-                finally { p.Dispose(); }
-            }
+            (string srcLabel, string trackTitle, bool isPlaying) = SpotifyAudioMixer.QueryActiveMediaTrack();
+            _mediaSourceLabel = srcLabel;
+            _spotifyTrack = trackTitle;
+            _spotifyRunning = isPlaying || !srcLabel.Equals("MEDIA DECK", StringComparison.OrdinalIgnoreCase);
 
-            _spotifyRunning = running;
-            if (!running)
+            if (!_draggingSpotifyVolume)
             {
-                _spotifyTrack = "Spotify Not Running";
-            }
-            else
-            {
-                if (!_draggingSpotifyVolume && SpotifyAudioMixer.TryGetVolume(out float vol, out bool muted))
+                if (SpotifyAudioMixer.TryGetChannelVolume(_activeMixerChannel, _metrics.ActiveProcessName, out float vol, out bool muted))
                 {
                     _spotifyVolume = vol;
                     _spotifyMuted = muted;
+                    _channelHasSession = true;
                 }
-
-                _spotifyTrack = string.IsNullOrWhiteSpace(foundTitle) ||
-                                foundTitle.Equals("Spotify", StringComparison.OrdinalIgnoreCase) ||
-                                foundTitle.Equals("Spotify Free", StringComparison.OrdinalIgnoreCase) ||
-                                foundTitle.Equals("Spotify Premium", StringComparison.OrdinalIgnoreCase)
-                    ? "Paused"
-                    : foundTitle;
+                else
+                {
+                    _channelHasSession = false;
+                }
             }
         }
         catch { }
@@ -3220,7 +3977,10 @@ public sealed class DashboardForm : Form
         float norm = Math.Clamp((mouseX - (_spotifyVolTrackRect.Left + 4f)) / (_spotifyVolTrackRect.Width - 8f), 0f, 1f);
         _spotifyVolume = norm;
         _spotifyMuted = false;
-        SpotifyAudioMixer.SetVolume(norm);
+        if (SpotifyAudioMixer.SetChannelVolume(_activeMixerChannel, _metrics.ActiveProcessName, norm))
+        {
+            _channelHasSession = true;
+        }
         Invalidate();
     }
 
@@ -3388,18 +4148,21 @@ public sealed class DashboardForm : Form
 
     private string BuildIngamePreviewText()
     {
-        var parts = new List<string>(6);
+        var parts = new List<string>(9);
         bool single = _settings.LayoutMode == OverlayLayoutMode.SingleLine;
         if (_settings.ShowFps)
         {
             string lowSuffix = _settings.ShowOnePctLowInOverlay ? " (1% 128)" : "";
+            string low01Suffix = _settings.ShowPointOnePctLowInOverlay ? " (0.1% 114)" : "";
             string ft = _settings.ShowFrameTimeInOverlay ? " (6.9ms)" : string.Empty;
-            parts.Add(single ? $"FPS 144{lowSuffix}{ft}" : $"FPS  144{lowSuffix}{ft}");
+            parts.Add(single ? $"FPS 144{lowSuffix}{low01Suffix}{ft}" : $"FPS  144{lowSuffix}{low01Suffix}{ft}");
         }
         string gT = _settings.UseFahrenheit ? "147\u00B0F" : "64\u00B0C";
         string cT = _settings.UseFahrenheit ? "136\u00B0F" : "58\u00B0C";
         if (_settings.ShowGpu) parts.Add(single ? $"GPU {gT} 92%" : $"GPU   {gT}   92%");
         if (_settings.ShowCpu) parts.Add(single ? $"CPU {cT} 41%" : $"CPU   {cT}   41%");
+        if (_settings.ShowVramInOverlay) parts.Add("VRAM 8.4/16GB");
+        if (_settings.ShowPowerInOverlay) parts.Add(single ? "PWR 215W/88W" : "PWR  G:215W C:88W");
         if (_settings.ShowRam)
         {
             string ram = _settings.RamFormat switch { RamDisplayFormat.Gigabytes => "14.2GB", RamDisplayFormat.Percentage => "44%", _ => "14.2GB (44%)" };
@@ -3407,6 +4170,8 @@ public sealed class DashboardForm : Form
         }
         if (_settings.ShowNetworkInOverlay) parts.Add(single ? "NET \u219342.1 \u21918.4" : "NET  \u219342.1 \u21918.4 Mbps");
         if (_settings.ShowClockInOverlay) parts.Add(single ? "12:00" : "TIME 12:00");
+        if (_settings.ShowStopwatchInOverlay) parts.Add(single ? "TMR 01:24.5" : "TMR  01:24.5");
+        if (_settings.ShowMicMuteInOverlay) parts.Add("MIC MUTED");
         return parts.Count == 0 ? "(All metrics hidden)" : (single ? string.Join(" | ", parts) : string.Join("\n", parts));
     }
 
