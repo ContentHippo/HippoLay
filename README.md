@@ -9,6 +9,8 @@ A lightweight Windows gaming overlay and second-screen telemetry dashboard, with
 - Click-through in-game HUD: ETW FPS, frame-time graph, GPU/CPU load and temperature, RAM, VRAM, power, clocks, network and session clock.
 - Dashboard: light/dark modes, configurable telemetry cards, 21:9 and 32:9 layouts, mini-bar mode, and eight colour choices.
 - Ultrawide HUD: choose Auto, 16:9, 21:9 or 32:9 for the screen preview; optionally keep HUD inside a central 16:9 safe area.
+- Exact HUD placement: open **HUD > Place on screen** or the system tray's **Place HUD on screen**, select your display, drag the HUD over a temporary screen snapshot, and save. Enter X/Y in physical pixels, or use arrows (1 px) and Shift+arrows (10 px). Positions are relative to the active gaming display or centered safe area; the snapshot is discarded when the editor closes. Click a preset corner to return to corner placement.
+- Dashboard text fits the available space, including longer game and hardware names, as you resize the window.
 - Crosshair editor, per-game profiles, audio mixer, microphone mute, media controls, stopwatch, benchmarks and match recaps.
 - Optional hardware sensor elevation, performance power plan, thermal alerts, and Discord presence.
 

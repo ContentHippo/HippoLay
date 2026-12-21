@@ -443,6 +443,11 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.15.0", "2026-12-21",
+        [
+            "Place HUD on screen: capture a temporary image of any display, drag the actual HUD, enter exact X/Y coordinates, or nudge with arrow keys. Saved positions respect ultrawide safe areas and per-game profiles.",
+            "Responsive text: game names, telemetry labels and values, track names, and settings fit the available card or window dimensions instead of being clipped or shortened."
+        ]),
         new PatchNoteEntry("v2.14.0", "2026-12-21",
         [
             "Telemetry accuracy: frame-time lows now require real individual-frame measurements and sufficient sample counts.",

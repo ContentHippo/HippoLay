@@ -1,6 +1,6 @@
 param(
-    [string]$PreviousVersion = '2.13.0',
-    [string]$ExpectedVersion = '2.14.0'
+    [string]$PreviousVersion = '2.14.0',
+    [string]$ExpectedVersion = '2.15.0'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
