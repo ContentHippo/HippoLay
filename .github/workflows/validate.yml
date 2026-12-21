@@ -1,0 +1,34 @@
+name: Build and test HippoLay
+on:
+  push:
+    branches: ["main", "v2.14.0-dev"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Source regression checks
+        shell: pwsh
+        run: ./docs/validate-source.ps1
+      - name: Publish Windows build
+        shell: pwsh
+        run: dotnet publish HippoLay.csproj -f net8.0-windows -c Release -r win-x64 --self-contained true -o publish/win-x64
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\HippoLay.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HippoLay-Windows-preview
+          path: dist/Hippolay-Setup-*.exe
+          if-no-files-found: error
