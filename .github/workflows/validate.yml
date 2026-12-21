@@ -64,10 +64,12 @@ jobs:
       - name: Create draft release from validated installer
         shell: pwsh
         env:
+          SIGNED_RELEASES_ENABLED: ${{ vars.SIGNPATH_RELEASES_ENABLED }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
+          if ($env:SIGNED_RELEASES_ENABLED -eq 'true') { throw 'Unsigned release publication is disabled; use the signed release workflow.' }
           $version = $env:RELEASE_VERSION
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
           $setup = Get-Item "release/Hippolay-Setup-$version.exe" -ErrorAction Stop

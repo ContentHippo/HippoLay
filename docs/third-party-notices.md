@@ -1,0 +1,9 @@
+# Third-party components
+
+The repository's MIT license applies to original HippoLay code and documentation. It does not replace the licenses of included or linked third-party software. Those components retain their original copyright and license terms.
+
+The Windows executable uses [.NET](https://github.com/dotnet/runtime) and [Windows Forms](https://github.com/dotnet/winforms) (MIT, with runtime [third-party notices](https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT)), [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0), and [Microsoft TraceEvent](https://github.com/microsoft/perfview) (MIT). Package source and license metadata are available from the corresponding NuGet package versions listed in `HippoLay.csproj` and their resolved dependencies. The hardware-monitoring library includes or depends on other components including HidSharp, DiskInfoToolkit, BlackSharp.Core, RAMSPDToolkit and Mono.Posix; see the upstream library's notices and source for their respective licenses. MPL-covered source is available at the upstream repositories and [NuGet](https://www.nuget.org/packages/LibreHardwareMonitorLib/).
+
+The existing unsigned installer may include the separately distributed, signed [PawnIO official installer](https://pawnio.eu/). PawnIO is not relicensed under MIT by this repository; the driver source is available from [namazso/PawnIO](https://github.com/namazso/PawnIO), and the official signed distribution has its own terms. The planned signed HippoLay release excludes that bundled installer. Users who need the additional hardware sensors can install PawnIO separately from its publisher.
+
+Installers are built with [Inno Setup](https://jrsoftware.org/isinfo.php), which has its own license. No third-party executable will be re-signed using HippoLay's signing credentials.

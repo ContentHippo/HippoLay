@@ -1,0 +1,198 @@
+name: Prepare or sign Windows release
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/sign-release.yml'
+      - '.signpath/**'
+      - 'installer/**'
+      - 'docs/prepare-signing-components.ps1'
+      - 'docs/assert-code-signature.ps1'
+  workflow_dispatch:
+    inputs:
+      prepare_only:
+        description: 'Prepare unsigned samples only (no signing or publication)'
+        type: boolean
+        default: true
+      release_version:
+        description: 'Version matching the project and installer (required to sign)'
+        type: string
+      previous_version:
+        description: 'Existing signed or unsigned public version for upgrade testing'
+        type: string
+        default: '2.15.0'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: signing-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  prepare-and-sign:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Verify release settings
+        id: version
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.release_version }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version }}
+          SIGN_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && !inputs.prepare_only }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          SIGNPATH_PUBLISHER_SUBJECT: ${{ vars.SIGNPATH_PUBLISHER_SUBJECT }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = ([xml](Get-Content HippoLay.csproj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid project version.' }
+          if (!(Select-String -LiteralPath installer/HippoLay.iss -SimpleMatch ('#define MyAppVersion "' + $version + '"'))) { throw 'Project and installer versions differ.' }
+          if ($env:SIGN_REQUESTED -eq 'true') {
+            if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Only main may request production signatures.' }
+            if ($env:REQUESTED_VERSION -ne $version -or $env:PREVIOUS_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Release and previous versions must be supplied.' }
+            if ([version]$env:PREVIOUS_VERSION -ge [version]$version) { throw 'New version must be greater than previous version.' }
+            foreach ($name in 'SIGNPATH_ORGANIZATION_ID','SIGNPATH_PROJECT_SLUG','SIGNPATH_POLICY_SLUG','SIGNPATH_PUBLISHER_SUBJECT','SIGNPATH_API_TOKEN') {
+              if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "$name is not configured. Obtain SignPath approval first." }
+            }
+            gh release view "v$version" --repo $env:GITHUB_REPOSITORY *> $null
+            if ($LASTEXITCODE -eq 0) { throw 'Existing release must not be replaced. Bump the version.' }
+            $global:LASTEXITCODE = 0
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Validate source and publish application
+        shell: pwsh
+        run: |
+          ./docs/validate-source.ps1
+          dotnet publish HippoLay.csproj -f net8.0-windows -c Release -r win-x64 --self-contained true -p:IncludeSourceRevisionInInformationalVersion=false -o publish/win-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare unsigned application and uninstaller
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./docs/prepare-signing-components.ps1 -Version '${{ steps.version.outputs.version }}'
+      - name: Upload components for signing
+        id: components
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-components
+          path: signing-work/components/*.exe
+          if-no-files-found: error
+      - name: Sign application and uninstaller (manual approval required)
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: components
+          github-artifact-id: ${{ steps.components.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signing-work/signed-components
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Build setup using verified signed components
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER_SUBJECT }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $app = 'signing-work/signed-components/Hippolay.exe'
+          $uninstaller = 'signing-work/signed-components/HippoLay-Uninstaller.exe'
+          ./docs/assert-code-signature.ps1 -Paths @($app, $uninstaller) -PublisherSubject $env:PUBLISHER
+          Copy-Item -LiteralPath $app -Destination publish/win-x64/Hippolay.exe -Force
+          $name = Get-Content -LiteralPath signing-work/uninstaller-name.txt -Raw
+          Copy-Item -LiteralPath $uninstaller -Destination (Join-Path signing-work/uninstaller $name) -Force
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '/DSignedRelease' installer/HippoLay.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "dist/Hippolay-Setup-$env:VERSION.exe"
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $setup).Path)
+          if ($info.ProductName -cne 'HippoLay' -or $info.ProductVersion -cne $env:VERSION) { throw 'Installer product metadata mismatch.' }
+      - name: Upload setup for signing
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        id: setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/Hippolay-Setup-*.exe
+          if-no-files-found: error
+      - name: Sign setup (manual approval required)
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signing-work/signed-setup
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Verify signature and smoke test signed upgrade
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER_SUBJECT }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS_VERSION: ${{ inputs.previous_version }}
+        run: |
+          $name = "Hippolay-Setup-$env:VERSION.exe"
+          $signed = Join-Path signing-work/signed-setup $name
+          ./docs/assert-code-signature.ps1 -Paths @($signed) -PublisherSubject $env:PUBLISHER
+          Copy-Item -LiteralPath $signed -Destination (Join-Path dist $name) -Force
+          ./docs/test-installer-upgrade.ps1 -PreviousVersion $env:PREVIOUS_VERSION -ExpectedVersion $env:VERSION -ExpectedPublisherSubject $env:PUBLISHER
+      - name: Upload verified signed release
+        if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: HippoLay-Windows-signed
+          path: dist/Hippolay-Setup-*.exe
+          if-no-files-found: error
+      - name: Upload preparation and installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-diagnostics
+          path: |
+            signing-work/prepare-compiler.log
+            ${{ runner.temp }}/hippolay-upgrade-smoke/*.log
+          if-no-files-found: ignore
+  draft-signed-release:
+    if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only && github.ref == 'refs/heads/main'
+    needs: prepare-and-sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HippoLay-Windows-signed
+          path: release
+      - name: Create draft from validated signed setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version.' }
+          $file = Get-Item -LiteralPath "release/Hippolay-Setup-$env:VERSION.exe"
+          $notes = @"
+          ## HippoLay v$env:VERSION
+
+          Authenticode-signed installer, application and uninstaller; Windows upgrade and signature checks passed. The signed release no longer bundles the optional PawnIO driver; install it separately from https://pawnio.eu/ if needed.
+
+          Free code signing provided by SignPath.io, certificate by SignPath Foundation. [Code signing policy](https://github.com/ContentHippo/HippoLay#code-signing-policy). [Privacy policy](https://github.com/ContentHippo/HippoLay/blob/main/docs/privacy.md).
+          "@
+          $notes | Set-Content release-notes.md
+          gh release create "v$env:VERSION" $file.FullName --target $env:GITHUB_SHA --title "HippoLay v$env:VERSION" --notes-file release-notes.md --draft
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

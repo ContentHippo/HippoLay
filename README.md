@@ -16,6 +16,12 @@ A lightweight Windows gaming overlay and second-screen telemetry dashboard, with
 
 HippoLay uses a separate desktop overlay rather than injecting into game processes. Game and anti-cheat policies differ: use only where the overlay and crosshair are permitted. Some sensors and FPS features depend on hardware, privileges and display mode.
 
+## Code signing policy
+
+HippoLay is MIT-licensed; [third-party components](docs/third-party-notices.md) remain under their own licenses. The current v2.15.0 release is unsigned. Free code signing through SignPath.io with a certificate from SignPath Foundation is being requested; this is not yet active or approved. The planned release policy requires a verified GitHub-hosted build, manual approval by the project owner (reviewer, author and signing approver: [ContentHippo](https://github.com/ContentHippo)), and valid Authenticode signatures on the application, setup and uninstaller. No third-party executables will be re-signed. See [signing setup](docs/code-signing.md) and our [privacy policy](docs/privacy.md).
+
+Windows Smart App Control may block unsigned releases. Do not disable security features merely to install HippoLay. Until a signed release is available, use the release page to check signing status and verify publisher information. Setup's [installation notice](docs/installer-notice.txt) explains the optional driver and system changes.
+
 ## Updates and Windows error 32
 
 Use **Settings > Updates > Check Updates** with source `ContentHippo/HippoLay`.

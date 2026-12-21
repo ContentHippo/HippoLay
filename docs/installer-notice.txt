@@ -1,0 +1,9 @@
+HippoLay installation information
+
+HippoLay Setup requires administrator permission to install the application in Program Files. It adds the installing user to Performance Log Users for FPS telemetry and creates a scheduled task for elevated sensor access. If you select the startup task, it also creates a logon task for HippoLay.
+
+Some current unsigned packages also include the independently signed PawnIO hardware sensor driver installer. When it is included and the driver is not already present, Setup installs it. The planned signed packages do not bundle PawnIO; you can install it separately from https://pawnio.eu/ if you need additional hardware sensor readings.
+
+Uninstall HippoLay through Windows Settings > Apps or its Start menu entry. The uninstaller removes HippoLay's scheduled tasks and local settings; the independently installed driver and Performance Log Users group membership are not removed automatically.
+
+For privacy, license, and code signing information, see https://github.com/ContentHippo/HippoLay.
