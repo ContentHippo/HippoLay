@@ -44,6 +44,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private long _lastThermalAlertMs = -60000;
     private string _activeProfileGame = string.Empty;
     private Screen? _activeGameScreen;
+    private string? _lastGameScreenDevice;
+    private bool _placingHud;
     private int _trackedGamePid;
     private string? _trackedGameExe;
 
@@ -70,6 +72,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _dashboardForm = new DashboardForm();
         _dashboardForm.VisibleChanged += (_, _) => SyncMenuChecks();
         _dashboardForm.SettingsChanged += SaveAndRefresh;
+        _dashboardForm.PlaceHudRequested += OpenHudPlacementEditor;
         _dashboardForm.AddCustomGameRequested += AddCustomGame;
         _dashboardForm.CheckForUpdatesRequested += () => _ = CheckForUpdatesAsync(interactive: true);
         _dashboardForm.CaptureScreenshotRequested += CaptureGameScreenshot;
@@ -88,6 +91,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayPopupForm = new TrayPopupForm(
             onOpenDashboard: () => { _dashboardForm.RestoreAndFocus(); _dashboardForm.UpdateMetrics(_latestMetrics, _settings); },
             onOpenSettings: OpenDashboardSettings,
+            onPlaceHud: OpenHudPlacementEditor,
             onToggleOverlay: ToggleVisibility,
             onToggleDayMode: isDay => { _settings.IsDayMode = isDay; SaveAndRefresh(); },
             onSetActivationMode: SetActivationMode,
@@ -190,6 +194,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         HardwareSnapshot hw = _latestHardware.Value;
         bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe, out Screen? activeScreen, out int activeGamePid);
         _activeGameScreen = activeScreen;
+        if (shouldShowOverlay && activeGamePid > 4 && activeScreen is not null)
+            _lastGameScreenDevice = activeScreen.DeviceName;
         _dashboardForm.GameScreenBounds = activeScreen?.Bounds;
 
         int fpsTargetPid = 0;
@@ -278,6 +284,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                 if (_settings.GameProfiles.TryGetValue(activeExe, out GameOverlayProfile? prof))
                 {
                     _settings.Corner = prof.Corner;
+                    _settings.UseCustomHudPosition = prof.UseCustomHudPosition;
+                    _settings.HudOffsetX = prof.HudOffsetX;
+                    _settings.HudOffsetY = prof.HudOffsetY;
                     _settings.ColorTheme = prof.ColorTheme;
                     _settings.LayoutMode = prof.LayoutMode;
                 }
@@ -739,6 +748,56 @@ public sealed class TrayApplicationContext : ApplicationContext
         SyncMenuChecks();
     }
 
+    private void OpenHudPlacementEditor()
+    {
+        if (_placingHud || _updateInProgress) return;
+        _placingHud = true;
+        _uiTimer.Stop();
+        bool dashboardWasVisible = _dashboardForm.Visible;
+        try
+        {
+            Screen display = Screen.AllScreens.FirstOrDefault(s => s.DeviceName == _lastGameScreenDevice)
+                ?? _activeGameScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
+            // Keep the original HUD out of the screen capture; prevent game detection from moving it mid-edit.
+            _trayPopupForm.Hide();
+            _dashboardForm.Hide();
+            _overlayForm.Hide();
+            _crosshairForm.Hide();
+            using var editor = new HudPlacementEditorForm(_overlayForm, _settings, display, _dashboardForm.BuildIngamePreviewText());
+            if (editor.ShowDialog() == DialogResult.OK)
+            {
+                _settings.UseCustomHudPosition = true;
+                _settings.HudOffsetX = editor.PositionOffset.X;
+                _settings.HudOffsetY = editor.PositionOffset.Y;
+                // A dashboard can take foreground focus while the game is still presenting.
+                // Preserve the edited position for that game's existing profile as well.
+                string? profile = !string.IsNullOrEmpty(_activeProfileGame) ? _activeProfileGame : _trackedGameExe;
+                if (_settings.PerGameProfilesEnabled && !string.IsNullOrEmpty(profile))
+                {
+                    if (!_settings.GameProfiles.TryGetValue(profile, out GameOverlayProfile? saved))
+                        _settings.GameProfiles[profile] = saved = new GameOverlayProfile
+                        { Corner = _settings.Corner, ColorTheme = _settings.ColorTheme, LayoutMode = _settings.LayoutMode };
+                    saved.UseCustomHudPosition = true;
+                    saved.HudOffsetX = _settings.HudOffsetX;
+                    saved.HudOffsetY = _settings.HudOffsetY;
+                }
+                SaveAndRefresh();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("HUD placement editor", ex);
+            MessageBox.Show("Could not open the HUD placement editor: " + ex.Message, "HippoLay", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _placingHud = false;
+            if (dashboardWasVisible) _dashboardForm.RestoreAndFocus();
+            _uiTimer.Start();
+            UpdateMetricsAndRender(forceRedraw: true);
+        }
+    }
+
     private void ToggleDashboard()
     {
         if (_dashboardForm.Visible && _dashboardForm.WindowState != FormWindowState.Minimized)
@@ -779,6 +838,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void CycleCorner()
     {
+        _settings.UseCustomHudPosition = false;
         _settings.Corner = _settings.Corner switch
         {
             OverlayCorner.TopLeft => OverlayCorner.TopRight,
@@ -793,6 +853,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void SetCorner(OverlayCorner corner)
     {
         _settings.Corner = corner;
+        _settings.UseCustomHudPosition = false;
         SaveAndRefresh();
     }
 
@@ -845,6 +906,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.GameProfiles[_activeProfileGame] = new GameOverlayProfile
             {
                 Corner = _settings.Corner,
+                UseCustomHudPosition = _settings.UseCustomHudPosition,
+                HudOffsetX = _settings.HudOffsetX,
+                HudOffsetY = _settings.HudOffsetY,
                 ColorTheme = _settings.ColorTheme,
                 LayoutMode = _settings.LayoutMode
             };
@@ -969,6 +1033,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         private readonly Action _onOpenDashboard;
         private readonly Action _onOpenSettings;
+        private readonly Action _onPlaceHud;
         private readonly Action _onToggleOverlay;
         private readonly Action<bool> _onToggleDayMode;
         private readonly Action<OverlayActivationMode> _onSetActivationMode;
@@ -984,6 +1049,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         public TrayPopupForm(
             Action onOpenDashboard,
             Action onOpenSettings,
+            Action onPlaceHud,
             Action onToggleOverlay,
             Action<bool> onToggleDayMode,
             Action<OverlayActivationMode> onSetActivationMode,
@@ -993,6 +1059,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             _onOpenDashboard = onOpenDashboard;
             _onOpenSettings = onOpenSettings;
+            _onPlaceHud = onPlaceHud;
             _onToggleOverlay = onToggleOverlay;
             _onToggleDayMode = onToggleDayMode;
             _onSetActivationMode = onSetActivationMode;
@@ -1005,7 +1072,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(300, 412);
+            Size = new Size(300, 442);
             BackColor = Color.FromArgb(20, 23, 32);
             DoubleBuffered = true;
         }
@@ -1133,6 +1200,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             DrawMenuRow(g, new Rectangle(x, y, w, 28), "Capture Screenshot", "Ctrl+Shift+F8", false, _onCaptureScreenshot);
             y += 30;
             DrawMenuRow(g, new Rectangle(x, y, w, 28), "Settings & Themes", "", false, _onOpenSettings);
+            y += 30;
+            DrawMenuRow(g, new Rectangle(x, y, w, 28), "Place HUD on screen", "", false, _onPlaceHud);
             y += 34;
 
             DrawDivider(g, x, y, w);

@@ -54,3 +54,31 @@ foreach ($bounds in @([Drawing.Rectangle]::new(0,0,3440,1440), [Drawing.Rectangl
     }
 }
 'PASS 12 monitor/corner checks (16:9, 21:9, negative-origin 32:9)'
+
+$geometry = Get-Content "$root/src/Models/HudPlacementGeometry.cs" -Raw
+Add-Type -TypeDefinition ("using System;`n" + $geometry)
+$size = [Drawing.Size]::new(240,80)
+foreach ($monitor in @([Drawing.Rectangle]::new(0,0,1920,1080), [Drawing.Rectangle]::new(2560,0,3440,1440), [Drawing.Rectangle]::new(-5120,-120,5120,1440))) {
+    foreach ($safe in @($false,$true)) {
+        $view = [HippoLay.Models.HudPlacementGeometry]::GetViewport($monitor,$safe)
+        $offset = [Drawing.Point]::new(123,456)
+        $screen = [HippoLay.Models.HudPlacementGeometry]::ToScreen($offset,$size,$view)
+        $roundTrip = [HippoLay.Models.HudPlacementGeometry]::FromScreen($screen,$size,$view)
+        if ($roundTrip -ne $offset) {throw "Pixel round-trip failed: $view"}
+        $clamped = [HippoLay.Models.HudPlacementGeometry]::ToScreen([Drawing.Point]::new(999999,999999),$size,$view)
+        if (-not $view.Contains([Drawing.Rectangle]::new($clamped,$size))) {throw "Custom HUD offscreen: $view"}
+        if ($safe -and $view.Width -gt [int]($view.Height*16/9)) {throw 'Safe-area width incorrect'}
+    }
+}
+'PASS 12 custom placement round-trip/clamp cases, including negative origins and safe areas'
+
+$responsive = Get-Content "$root/src/UI/ResponsiveText.cs" -Raw
+$start = $responsive.IndexOf('    internal static float FitScale')
+$end = $responsive.IndexOf('    internal static void Draw', $start)
+$fit = $responsive.Substring($start,$end-$start).Replace('internal static float','public static float')
+Add-Type -TypeDefinition ("using System; using System.Drawing; public static class HippoLayTextFitProbe {" + $fit + "}")
+foreach ($case in @(@(400,40,200,40,.5), @(100,30,250,15,.5), @(100,20,200,40,1), @(100,20,0,40,0))) {
+    $scale = [HippoLayTextFitProbe]::FitScale([Drawing.SizeF]::new($case[0],$case[1]),[Drawing.SizeF]::new($case[2],$case[3]))
+    if ([Math]::Abs($scale - $case[4]) -gt .001) {throw "Text fitting failed: $case"}
+}
+'PASS text scaling width, height, no enlargement and empty-space cases'

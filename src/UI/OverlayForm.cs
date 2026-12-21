@@ -199,22 +199,15 @@ public sealed class OverlayForm : Form
         }
 
         Screen primary = targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
-        Rectangle screenBounds = primary.Bounds;
-        Rectangle workArea = primary.WorkingArea;
-        if (settings.CenterHudOnUltrawide && screenBounds.Width > screenBounds.Height * (16f / 9f))
-        {
-            int safeWidth = (int)(screenBounds.Height * (16f / 9f));
-            screenBounds = new Rectangle(screenBounds.Left + (screenBounds.Width - safeWidth) / 2,
-                screenBounds.Top, safeWidth, screenBounds.Height);
-            workArea = Rectangle.Intersect(workArea, screenBounds);
-            if (workArea.IsEmpty) workArea = screenBounds;
-        }
+        Rectangle screenBounds = HudPlacementGeometry.GetViewport(primary.Bounds, settings.CenterHudOnUltrawide);
+        Rectangle workArea = Rectangle.Intersect(primary.WorkingArea, screenBounds);
+        if (workArea.IsEmpty) workArea = screenBounds;
 
         bool drawGraph = settings.ShowOverlayFrameGraph && frameTimesMs.Length >= 4;
         float lastFt = drawGraph ? frameTimesMs[^1] : 0f;
 
         Color textColor = settings.ResolveTextColor();
-        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}|{workArea}";
+        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.UseCustomHudPosition}:{settings.HudOffsetX},{settings.HudOffsetY}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}|{workArea}";
 
         if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
         {
@@ -224,7 +217,7 @@ public sealed class OverlayForm : Form
         _lastRenderedKey = renderKey;
 
         using Bitmap bmp = CreateTextBitmap(text, textColor, settings, _cachedDpiY, drawGraph ? frameTimesMs : default);
-        Point targetPos = ComputeCornerPosition(bmp.Size, settings.Corner, settings.MarginPx, screenBounds, workArea);
+        Point targetPos = ResolvePosition(bmp.Size, settings, screenBounds, workArea);
 
         if (!Visible)
         {
@@ -235,15 +228,30 @@ public sealed class OverlayForm : Form
         EnsureTopMost();
     }
 
+    internal static Point ResolvePosition(Size size, OverlaySettings settings, Rectangle viewport, Rectangle workArea)
+        => settings.UseCustomHudPosition
+            ? HudPlacementGeometry.ToScreen(new Point(settings.HudOffsetX, settings.HudOffsetY), size, viewport)
+            : ComputeCornerPosition(size, settings.Corner, settings.MarginPx, viewport, workArea);
+
+    // The placement editor uses this exact renderer rather than an approximation of the HUD.
+    internal Bitmap CreatePlacementBitmap(string text, OverlaySettings settings)
+    {
+        float[] sampleGraph = [7f, 6.5f, 8f, 7f, 11f, 7.5f, 6f, 6.8f, 7.5f, 7f];
+        return CreateTextBitmap(text, settings.ResolveTextColor(), settings, _cachedDpiY,
+            settings.ShowOverlayFrameGraph ? sampleGraph : default, forceLeftAlign: true);
+    }
+
     private static Bitmap CreateTextBitmap(
         string text,
         Color textColor,
         OverlaySettings settings,
         float dpiY,
-        ReadOnlySpan<float> frameTimesMs = default)
+        ReadOnlySpan<float> frameTimesMs = default,
+        bool forceLeftAlign = false)
     {
         string[] lines = text.Split('\n');
-        bool rightAlign = settings.Corner is OverlayCorner.TopRight or OverlayCorner.BottomRight;
+        bool rightAlign = !forceLeftAlign && !settings.UseCustomHudPosition &&
+            settings.Corner is OverlayCorner.TopRight or OverlayCorner.BottomRight;
 
         using FontFamily family = ResolveFontFamily(settings.FontFamily);
         FontStyle style = FontStyle.Bold;

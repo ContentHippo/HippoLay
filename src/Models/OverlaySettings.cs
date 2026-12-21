@@ -86,6 +86,10 @@ public sealed class OverlaySettings
 {
     public OverlayActivationMode ActivationMode { get; set; } = OverlayActivationMode.GamesAutoDetect;
     public OverlayCorner Corner { get; set; } = OverlayCorner.TopLeft;
+    public bool UseCustomHudPosition { get; set; } = false;
+    // Physical-pixel offsets relative to the effective gaming-monitor viewport.
+    public int HudOffsetX { get; set; } = 0;
+    public int HudOffsetY { get; set; } = 0;
     public OverlayColorTheme ColorTheme { get; set; } = OverlayColorTheme.SteamGreen;
     public OverlayColorTheme LastAccentTheme { get; set; } = OverlayColorTheme.SteamGreen;
     public OverlayLayoutMode LayoutMode { get; set; } = OverlayLayoutMode.MultiLine;
@@ -355,6 +359,9 @@ public sealed class OverlaySettings
 public sealed class GameOverlayProfile
 {
     public OverlayCorner Corner { get; set; } = OverlayCorner.TopLeft;
+    public bool UseCustomHudPosition { get; set; } = false;
+    public int HudOffsetX { get; set; } = 0;
+    public int HudOffsetY { get; set; } = 0;
     public OverlayColorTheme ColorTheme { get; set; } = OverlayColorTheme.SteamGreen;
     public OverlayLayoutMode LayoutMode { get; set; } = OverlayLayoutMode.MultiLine;
 }
