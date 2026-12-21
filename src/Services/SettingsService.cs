@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Net.Http;
 using System.Reflection;
 using System.Text;
@@ -18,6 +18,7 @@ public sealed class SettingsService
         Converters = { new JsonStringEnumConverter() }
     };
 
+    private static readonly object SettingsGate = new();
     private readonly string _settingsPath;
 
     public string SettingsFilePath => _settingsPath;
@@ -31,53 +32,75 @@ public sealed class SettingsService
 
     public OverlaySettings Load()
     {
-        try
+        lock (SettingsGate)
         {
-            if (File.Exists(_settingsPath))
+            foreach (string path in new[] { _settingsPath, _settingsPath + ".bak" })
             {
-                string json = File.ReadAllText(_settingsPath);
-                OverlaySettings? loaded = JsonSerializer.Deserialize<OverlaySettings>(json, SerializerOptions);
-                if (loaded is not null)
+                try
                 {
-                    // Enforce GitHub-only update source (default: ContentHippo/HippoLay)
+                    if (!File.Exists(path)) continue;
+                    var loaded = JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(path), SerializerOptions);
+                    if (loaded is null) continue;
+
                     if (string.IsNullOrWhiteSpace(loaded.UpdateManifestUrl) ||
                         !UpdateService.IsAllowedGitHubSource(loaded.UpdateManifestUrl))
-                    {
                         loaded.UpdateManifestUrl = "ContentHippo/HippoLay";
-                    }
+
+                    if (path != _settingsPath)
+                        AppLogger.Info("Recovered settings from last-known-good backup.");
                     return loaded;
                 }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("SettingsService.Load", ex);
+                }
             }
-        }
-        catch
-        {
-            // Fall back to default settings if config is corrupted or unreadable
-        }
 
-        return new OverlaySettings();
+            return new OverlaySettings();
+        }
     }
 
     public void Save(OverlaySettings settings)
     {
-        try
+        lock (SettingsGate)
         {
-            string? dir = Path.GetDirectoryName(_settingsPath);
-            if (!string.IsNullOrEmpty(dir))
+            string tempPath = _settingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                Directory.CreateDirectory(dir);
-            }
+                Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
+                File.WriteAllText(tempPath, JsonSerializer.Serialize(settings, SerializerOptions));
 
-            string json = JsonSerializer.Serialize(settings, SerializerOptions);
-            File.WriteAllText(_settingsPath, json);
-        }
-        catch
-        {
-            // Ignore transient I/O failures on settings save
+                if (!File.Exists(_settingsPath))
+                {
+                    File.Move(tempPath, _settingsPath);
+                    return;
+                }
+
+                // Preserve the previous valid configuration. If the primary was corrupt,
+                // leave the existing last-known-good backup intact.
+                bool previousValid = false;
+                try
+                {
+                    previousValid = JsonSerializer.Deserialize<OverlaySettings>(
+                        File.ReadAllText(_settingsPath), SerializerOptions) is not null;
+                }
+                catch (JsonException) { }
+
+                File.Replace(tempPath, _settingsPath, previousValid ? _settingsPath + ".bak" : null);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("SettingsService.Save", ex);
+            }
+            finally
+            {
+                try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
     }
 }
 
-public sealed record UpdateCheckResult(bool UpdateAvailable, Version? LatestVersion, string? DownloadUrl, string StatusMessage);
+public sealed record UpdateCheckResult(bool UpdateAvailable, Version? LatestVersion, string? DownloadUrl, string StatusMessage, string? Sha256 = null);
 public readonly record struct UpdateDownloadProgress(double Percent, long BytesReceived, long TotalBytes, double SpeedMBps);
 
 public static class UpdateService
@@ -146,378 +169,272 @@ public static class UpdateService
         return false;
     }
 
+
+    private static Version NormalizeVersion(Version version) =>
+        new(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision));
+
+    internal static bool TryGetInstallerVersion(string url, out Version? version)
+    {
+        version = null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+            !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
+
+        string[] segments = uri.AbsolutePath.Trim('/').Split('/');
+        if (segments.Length != 6 ||
+            !segments[2].Equals("releases", StringComparison.OrdinalIgnoreCase) ||
+            !segments[3].Equals("download", StringComparison.OrdinalIgnoreCase)) return false;
+
+        Match name = Regex.Match(Uri.UnescapeDataString(segments[5]),
+            @"^Hippolay-Setup-v?(\d+\.\d+\.\d+(?:\.\d+)?)\.exe$", RegexOptions.IgnoreCase);
+        if (!name.Success || !Version.TryParse(name.Groups[1].Value, out Version? parsed) ||
+            !Version.TryParse(Uri.UnescapeDataString(segments[4]).TrimStart('v','V'), out Version? tag) ||
+            NormalizeVersion(parsed) != NormalizeVersion(tag)) return false;
+        version = NormalizeVersion(parsed);
+        return true;
+    }
+
+    private static bool IsTrustedResponse(HttpResponseMessage response)
+    {
+        Uri? uri = response.RequestMessage?.RequestUri;
+        return uri is not null && uri.Scheme == Uri.UriSchemeHttps &&
+            (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
+    }
+
     public static async Task<UpdateCheckResult> CheckForUpdateAsync(string manifestInput, CancellationToken ct = default)
     {
         string url = NormalizeDownloadUrl(manifestInput);
+        Version current = NormalizeVersion(CurrentVersion);
+        string curStr = current.ToString(3);
         if (string.IsNullOrEmpty(url))
-        {
-            return new UpdateCheckResult(false, null, null, "Set GitHub repo (owner/repo) or release URL first.");
-        }
+            return new(false, null, null, "Set a GitHub repository (owner/repo) or release installer URL.");
 
-        string curStr = $"{CurrentVersion.Major}.{CurrentVersion.Minor}.{CurrentVersion.Build}";
+        // Explicit installer URLs are versioned; never invent v99 or treat an arbitrary EXE as an update.
+        if (TryGetInstallerVersion(url, out Version? direct) && direct is not null)
+            return direct > current
+                ? new(true, direct, url, $"Installed: v{curStr} | Available: v{direct.ToString(3)}")
+                : new(false, direct, null, $"Installed: v{curStr} | Selected version is not newer.");
 
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.10");
-            if (url.Contains("api.github.com", StringComparison.OrdinalIgnoreCase))
-            {
-                req.Headers.Accept.ParseAdd("application/vnd.github+json");
-            }
+            req.Headers.UserAgent.ParseAdd($"HippoLay-Updater/{curStr}");
+            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            using var resp = await Http.SendAsync(req, deadline.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode || !IsTrustedResponse(resp))
+                return new(false, null, null, $"Update check failed (HTTP {(int)resp.StatusCode}).");
 
-            using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Check failed (HTTP {(int)resp.StatusCode}).");
-            }
-
-            // Read full JSON if GitHub Releases API or small manifest (up to 256 KB); probe first 8 KB for binary EXE/ZIP
-            await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            byte[] buf = new byte[262144];
-            int read = 0;
-            while (read < buf.Length)
-            {
-                int n = await stream.ReadAsync(buf.AsMemory(read, buf.Length - read), ct).ConfigureAwait(false);
-                if (n <= 0) break;
-                read += n;
-                if (read >= 2 && ((buf[0] == (byte)'P' && buf[1] == (byte)'K') || (buf[0] == (byte)'M' && buf[1] == (byte)'Z')))
-                {
-                    return new UpdateCheckResult(true, new Version(99, 0, 0, 0), url, $"Installed: v{curStr}  |  Package ready to install.");
-                }
-            }
-            if (read <= 0)
-            {
-                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Empty response.");
-            }
-
-            string body = Encoding.UTF8.GetString(buf, 0, read);
-            string trimmedBody = body.TrimStart();
-
-            if (trimmedBody.StartsWith("<", StringComparison.Ordinal))
-            {
-                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Unexpected HTML response.");
-            }
-
-            using JsonDocument doc = JsonDocument.Parse(body);
+            using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false));
             JsonElement root = doc.RootElement;
-
-            string? verStr = root.TryGetProperty("tag_name", out JsonElement tagEl)
-                ? tagEl.GetString()?.TrimStart('v', 'V')
-                : (root.TryGetProperty("version", out JsonElement vEl) ? vEl.GetString() : null);
-
-            string? dlUrl = null;
-            if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True ||
+                root.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True)
+                return new(false, null, null, "This release is not a stable update.");
+            string? ver = root.TryGetProperty("tag_name", out var tag) ? tag.GetString()?.TrimStart('v','V') : null;
+            if (!Version.TryParse(ver, out Version? parsed))
+                return new(false, null, null, "Invalid GitHub release version.");
+            Version latest = NormalizeVersion(parsed);
+            if (latest <= current)
+                return new(false, latest, null, $"Installed: v{curStr} | Latest: v{latest.ToString(3)} (Up to date)");
+            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
-                foreach (JsonElement asset in assetsEl.EnumerateArray())
+                foreach (JsonElement asset in assets.EnumerateArray())
                 {
-                    string? name = asset.TryGetProperty("name", out JsonElement nEl) ? nEl.GetString() : null;
-                    string? browserUrl = asset.TryGetProperty("browser_download_url", out JsonElement bEl) ? bEl.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(browserUrl) &&
-                        !string.IsNullOrWhiteSpace(name) &&
-                        (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        dlUrl = browserUrl;
-                        if (name.Contains("Setup", StringComparison.OrdinalIgnoreCase)) break;
-                    }
+                    string? download = asset.TryGetProperty("browser_download_url", out var d) ? d.GetString() : null;
+                    if (download is null || !TryGetInstallerVersion(download, out var assetVersion) || assetVersion != latest)
+                        continue;
+                    string? digest = asset.TryGetProperty("digest", out var hash) && hash.ValueKind == JsonValueKind.String
+                        ? hash.GetString() : null;
+                    string? sha256 = digest is not null && Regex.IsMatch(digest, @"^sha256:[0-9a-fA-F]{64}$")
+                        ? digest.Substring(7) : null;
+                    return new(true, latest, download, $"Installed: v{curStr} | Available: v{latest.ToString(3)}", sha256);
                 }
             }
-
-            dlUrl ??= root.TryGetProperty("downloadUrl", out JsonElement uEl)
-                ? uEl.GetString()
-                : (root.TryGetProperty("url", out JsonElement u2El) ? u2El.GetString() : null);
-
-            if (!Version.TryParse(verStr, out Version? latest) || string.IsNullOrWhiteSpace(dlUrl))
-            {
-                return new UpdateCheckResult(false, null, null, $"Installed: v{curStr}  |  Invalid update manifest.");
-            }
-
-            string latestStr = $"{latest.Major}.{latest.Minor}.{latest.Build}";
-            if (latest > CurrentVersion)
-            {
-                return new UpdateCheckResult(true, latest, NormalizeDownloadUrl(dlUrl), $"Installed: v{curStr}  |  Available: v{latestStr}");
-            }
-
-            return new UpdateCheckResult(false, latest, null, $"Installed: v{curStr}  |  Latest: v{latestStr} (Up to date)");
+            return new(false, latest, null, $"v{latest.ToString(3)} has no matching Windows installer. Try the release page.");
         }
         catch (Exception ex)
         {
-            return new UpdateCheckResult(false, null, null, $"Update check error: {ex.Message}");
+            AppLogger.Error("UpdateService.CheckForUpdateAsync", ex);
+            return new(false, null, null, $"Update check error: {ex.Message}");
         }
     }
 
-    private static bool IsInnoSetupInstaller(string exePath)
-    {
-        try
-        {
-            byte[] probe = new byte[512 * 1024];
-            using FileStream fs = File.OpenRead(exePath);
-            int read = fs.Read(probe, 0, probe.Length);
-            string text = Encoding.ASCII.GetString(probe, 0, read);
-            return text.Contains("Inno Setup", StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    public static string InstallerLogPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HippoLay", "installer.log");
+    public static string UpdateLogPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HippoLay", "updater.log");
+
+    // A fresh staging folder for each attempt avoids overwriting a previously running setup.
+    private static string StageRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HippoLay", "Updates");
+
+    private static int _downloadInProgress;
 
     public static async Task<(bool Success, string Message)> DownloadAndLaunchSwapAsync(
-        string downloadUrl,
-        Action requestAppExit,
+        string downloadUrl, Action requestAppExit,
         Action<UpdateDownloadProgress>? onProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? expectedSha256 = null)
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), "HippoLayUpdate");
-        Directory.CreateDirectory(tempDir);
-
-        string downloadPath = Path.Combine(tempDir, "payload.bin");
-        string newExePath = Path.Combine(tempDir, "Hippolay.exe");
-        string currentExe = Environment.ProcessPath ?? Application.ExecutablePath;
-
+        if (Interlocked.CompareExchange(ref _downloadInProgress, 1, 0) != 0)
+            return (false, "An update download is already in progress.");
         try
         {
-            if (!IsAllowedGitHubSource(downloadUrl))
+            if (!TryGetInstallerVersion(downloadUrl, out Version? version) || version is null ||
+                version <= NormalizeVersion(CurrentVersion))
+                return (false, "A newer, version-matched HippoLay GitHub installer is required.");
+
+            string stage = Path.Combine(StageRoot, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            string setupPath = Path.Combine(stage, $"Hippolay-Setup-{version.ToString(3)}.exe");
+            string partialPath = setupPath + ".partial";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMinutes(15));
+            CancellationToken token = timeout.Token;
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, downloadUrl);
+            req.Headers.UserAgent.ParseAdd("HippoLay-Updater/" + CurrentVersion.ToString(3));
+            using (var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
             {
-                return (false, "Blocked: Updates are restricted to GitHub only.");
-            }
-
-            using (var req = new HttpRequestMessage(HttpMethod.Get, downloadUrl))
-            {
-                req.Headers.UserAgent.ParseAdd("HippoLay-Updater/2.2");
-                using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode)
-                {
-                    return (false, $"Download failed (HTTP {(int)resp.StatusCode}).");
-                }
-
-                long totalBytes = resp.Content.Headers.ContentLength ?? -1L;
-                await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                await using FileStream dst = File.Create(downloadPath);
-
+                if (!resp.IsSuccessStatusCode || !IsTrustedResponse(resp))
+                    return (false, $"Installer download failed (HTTP {(int)resp.StatusCode}).");
+                long length = resp.Content.Headers.ContentLength ?? -1;
+                const long maxSize = 512L * 1024 * 1024;
+                if (length > maxSize) return (false, "Installer exceeds the supported size.");
+                await using Stream src = await resp.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                await using FileStream dst = File.Create(partialPath);
                 byte[] buffer = new byte[65536];
-                long totalRead = 0;
+                long received = 0, lastReport = -100;
                 var sw = Stopwatch.StartNew();
-                long lastReportMs = -100;
-                int read;
-                while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                int count;
+                while ((count = await src.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
                 {
-                    await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    totalRead += read;
-
-                    long nowMs = sw.ElapsedMilliseconds;
-                    if (onProgress is not null && (nowMs - lastReportMs >= 80 || (totalBytes > 0 && totalRead >= totalBytes)))
+                    received += count;
+                    if (received > maxSize) return (false, "Installer exceeds the supported size.");
+                    await dst.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                    if (sw.ElapsedMilliseconds - lastReport >= 100)
                     {
-                        lastReportMs = nowMs;
-                        double sec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
-                        double speedMBps = (totalRead / (1024.0 * 1024.0)) / sec;
-                        double pct = totalBytes > 0 ? Math.Clamp(totalRead * 100.0 / totalBytes, 0, 100) : 0;
-                        onProgress(new UpdateDownloadProgress(pct, totalRead, totalBytes, speedMBps));
+                        lastReport = sw.ElapsedMilliseconds;
+                        double pct = length > 0 ? Math.Clamp(100.0 * received / length, 0, 99.9) : 0;
+                        onProgress?.Invoke(new(pct, received, length, received / 1048576.0 / Math.Max(.05, sw.Elapsed.TotalSeconds)));
                     }
                 }
-                onProgress?.Invoke(new UpdateDownloadProgress(100, totalRead, totalBytes > 0 ? totalBytes : totalRead,
-                    (totalRead / (1024.0 * 1024.0)) / Math.Max(0.05, sw.Elapsed.TotalSeconds)));
-            }
+                if (received < 1024 * 1024 || (length >= 0 && received != length))
+                    return (false, "Installer download is incomplete. Please retry.");
+                onProgress?.Invoke(new(100, received, length > 0 ? length : received,
+                    received / 1048576.0 / Math.Max(.05, sw.Elapsed.TotalSeconds)));
+            } // Dispose download stream and file handle BEFORE launching anything.
 
-            // Detect ZIP ('PK') vs direct EXE ('MZ')
-            byte[] header = new byte[2];
-            await using (FileStream fs = File.OpenRead(downloadPath))
+            await using (var file = File.OpenRead(partialPath))
             {
-                if (await fs.ReadAsync(header, ct).ConfigureAwait(false) < 2)
+                byte[] header = new byte[2];
+                await file.ReadExactlyAsync(header, token).ConfigureAwait(false);
+                if (header[0] != 'M' || header[1] != 'Z')
+                    return (false, "The release asset is not a Windows executable.");
+                if (expectedSha256 is not null)
                 {
-                    return (false, "Downloaded file is empty.");
+                    file.Position = 0;
+                    string hash = Convert.ToHexString(await SHA256.HashDataAsync(file, token).ConfigureAwait(false));
+                    if (!hash.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+                        return (false, "Installer SHA-256 verification failed.");
                 }
+                else AppLogger.Info("Update asset has no GitHub SHA-256 digest; verified size and executable header only.");
             }
+            File.Move(partialPath, setupPath);
 
-            if (header[0] == (byte)'P' && header[1] == (byte)'K')
-            {
-                if (File.Exists(newExePath)) File.Delete(newExePath);
-                using ZipArchive zip = ZipFile.OpenRead(downloadPath);
-                ZipArchiveEntry? exeEntry = zip.Entries.FirstOrDefault(e =>
-                    e.Name.Equals("Hippolay.exe", StringComparison.OrdinalIgnoreCase));
-                if (exeEntry is null)
-                {
-                    return (false, "ZIP does not contain Hippolay.exe.");
+            string currentExe = Environment.ProcessPath ?? Application.ExecutablePath;
+            // PowerShell receives an encoded, literal script; no CMD percent expansion or quote ambiguity.
+            // Wait for this exact process to exit normally, never globally kill all HippoLay processes.
+            // Inno Setup owns replacement and rollback; never copy an installer over the running app.
+            string Q(string value) => "'" + value.Replace("'", "''") + "'";
+            string script = $$"""
+                $ErrorActionPreference = 'Stop'
+                $setup = {{Q(setupPath)}}
+                $target = {{Q(currentExe)}}
+                $log = {{Q(UpdateLogPath)}}
+                $installLog = {{Q(InstallerLogPath)}}
+                function Note($m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m) }
+                try {
+                    Note 'Waiting for HippoLay to exit.'
+                    $old = Get-Process -Id {{Environment.ProcessId}} -ErrorAction SilentlyContinue
+                    if ($null -ne $old -and -not $old.WaitForExit(45000)) { throw 'HippoLay did not close within 45 seconds. Exit from the tray and retry.' }
+                    if (Test-Path -LiteralPath $target) {
+                        $locked = $true
+                        for ($i=0; $i -lt 30; $i++) {
+                            try {
+                                $f = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+                                $f.Dispose(); $locked = $false; break
+                            } catch [IO.IOException] { Start-Sleep -Milliseconds 500 }
+                        }
+                        if ($locked) { throw 'HippoLay executable remains locked (Windows error 32). Close other HippoLay instances and retry.' }
+                    }
+                    Note 'Starting installer after executable lock released.'
+                    $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS',('/LOG="' + $installLog + '"'))
+                    $installer = Start-Process -FilePath $setup -ArgumentList $argsList -Verb RunAs -Wait -PassThru
+                    Note ('Installer exit code: ' + $installer.ExitCode)
+                    if ($installer.ExitCode -ne 0) { throw ('Installer failed with exit code ' + $installer.ExitCode + '. See ' + $installLog) }
+                    $installed = Join-Path $env:ProgramFiles 'Hippolay\Hippolay.exe'
+                    $launch = if (Test-Path -LiteralPath $installed) { $installed } else { $target }
+                    if (-not (Test-Path -LiteralPath $launch)) { throw 'Installation completed but executable was not found.' }
+                    $actual = [Diagnostics.FileVersionInfo]::GetVersionInfo($launch)
+                    if (($actual.FileMajorPart -ne {{version.Major}}) -or ($actual.FileMinorPart -ne {{version.Minor}}) -or
+                        ($actual.FileBuildPart -ne {{version.Build}})) { throw 'Installed executable version did not match the release.' }
+                    Note ('Launching verified version ' + $actual.FileVersion)
+                    Start-Process -FilePath $launch
+                } catch {
+                    Note ('ERROR: ' + $_.Exception.Message)
+                    Add-Type -AssemblyName System.Windows.Forms
+                    [void][System.Windows.Forms.MessageBox]::Show(($_.Exception.Message + "`n`nLog: " + $log), 'HippoLay Update Error')
+                    if ((Test-Path -LiteralPath $target) -and -not (Get-Process -Name Hippolay -ErrorAction SilentlyContinue)) {
+                        Start-Process -FilePath $target
+                    }
                 }
-                exeEntry.ExtractToFile(newExePath, overwrite: true);
-            }
-            else if (header[0] == (byte)'M' && header[1] == (byte)'Z')
+                """;
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo
             {
-                if (IsInnoSetupInstaller(downloadPath))
-                {
-                    string setupExe = Path.Combine(tempDir, "Hippolay-Setup.exe");
-                    File.Copy(downloadPath, setupExe, overwrite: true);
-                    int curPid = Environment.ProcessId;
-                    string setupCmdPath = Path.Combine(tempDir, "run_setup.cmd");
-                    string pfExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Hippolay", "Hippolay.exe");
-                    string launchExe = File.Exists(pfExe) ? pfExe : currentExe;
-                    string logFile = Path.Combine(tempDir, "updater.log");
-                    string setupScript =
-                        "@echo off\r\n" +
-                        $"echo [%date% %time%] Waiting for PID {curPid} > \"{logFile}\"\r\n" +
-                        "set /a tries=0\r\n" +
-                        ":waitloop\r\n" +
-                        $"tasklist /FI \"PID eq {curPid}\" 2>NUL | find /I \"{curPid}\" >NUL\r\n" +
-                        "if not errorlevel 1 (\r\n" +
-                        "  set /a tries+=1\r\n" +
-                        "  if %tries% GEQ 12 (\r\n" +
-                        $"    taskkill /F /PID {curPid} >NUL 2>&1\r\n" +
-                        "    goto runsetup\r\n" +
-                        "  )\r\n" +
-                        "  timeout /t 1 /nobreak >NUL\r\n" +
-                        "  goto waitloop\r\n" +
-                        ")\r\n" +
-                        ":runsetup\r\n" +
-                        $"\"{Environment.SystemDirectory}\\taskkill.exe\" /F /IM Hippolay.exe >NUL 2>&1\r\n" +
-                        $"echo [%date% %time%] Running Setup >> \"{logFile}\"\r\n" +
-                        $"powershell -NoProfile -WindowStyle Hidden -Command \"try {{ $p = Start-Process -FilePath '{setupExe.Replace("'", "''")}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -Wait -PassThru; Add-Content '{logFile.Replace("'", "''")}' ('Setup Exit=' + $p.ExitCode) }} catch {{ Add-Content '{logFile.Replace("'", "''")}' ('Setup Err=' + $_) }}\"\r\n" +
-                        "timeout /t 1 /nobreak >NUL\r\n" +
-                        $"set \"TARGET={launchExe}\"\r\n" +
-                        $"if not exist \"%TARGET%\" set \"TARGET={currentExe}\"\r\n" +
-                        $"echo [%date% %time%] Launching %TARGET% >> \"{logFile}\"\r\n" +
-                        $"start \"\" \"%TARGET%\"\r\n" +
-                        "timeout /t 2 /nobreak >NUL\r\n" +
-                        $"del /F /Q \"{tempDir}\\payload.bin\" \"{tempDir}\\Hippolay-Setup.exe\" \"{tempDir}\\Hippolay.exe\" \"{tempDir}\\apply_update.cmd\" >NUL 2>&1\r\n" +
-                        "del \"%~f0\"\r\n";
-                    File.WriteAllText(setupCmdPath, setupScript);
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "cmd.exe",
-                        Arguments = $"/C \"{setupCmdPath}\"",
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                        UseShellExecute = true
-                    });
-                    requestAppExit();
-                    _ = Task.Run(async () =>
-                    {
-                        await Task.Delay(1200).ConfigureAwait(false);
-                        Environment.Exit(0);
-                    });
-                    return (true, "Launching installer and restarting...");
-                }
-                File.Copy(downloadPath, newExePath, overwrite: true);
-            }
-            else
-            {
-                return (false, "Downloaded file is not a valid EXE or ZIP (check GitHub release asset).");
-            }
-
-            if (new FileInfo(newExePath).Length < 1024 * 1024)
-            {
-                return (false, "Downloaded EXE appears incomplete.");
-            }
-
-            // Write self-swapper batch script that waits for current PID to exit, replaces EXE, and relaunches
-            int pid = Environment.ProcessId;
-            string cmdPath = Path.Combine(tempDir, "apply_update.cmd");
-            string script =
-                "@echo off\r\n" +
-                ":waitloop\r\n" +
-                $"tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n" +
-                "if not errorlevel 1 (\r\n" +
-                "  timeout /t 1 /nobreak >NUL\r\n" +
-                "  goto waitloop\r\n" +
-                ")\r\n" +
-                $"copy /Y \"{newExePath}\" \"{currentExe}\" >NUL\r\n" +
-                $"start \"\" \"{currentExe}\"\r\n" +
-                "del \"%~f0\"\r\n";
-
-            File.WriteAllText(cmdPath, script);
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/C \"{cmdPath}\"",
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
-
+                FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                UseShellExecute = false, CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(encoded);
+            using var helper = Process.Start(psi);
+            if (helper is null) return (false, "Could not start the installer helper.");
+            AppLogger.Info($"Update v{version.ToString(3)} downloaded; waiting for graceful installer handoff.");
             requestAppExit();
-            return (true, "Updating and restarting...");
+            return (true, "Closing HippoLay to install the update...");
         }
         catch (Exception ex)
         {
             AppLogger.Error("UpdateService.DownloadAndLaunchSwapAsync", ex);
             return (false, $"Update failed: {ex.Message}");
         }
+        finally { Interlocked.Exchange(ref _downloadInProgress, 0); }
     }
 
     public static void CleanupStaleUpdateFiles()
     {
+        // Do not kill applications, remove install directories or delete current update payloads.
+        // Only our own uniquely named staging directories older than 14 days are eligible.
         try
         {
-            Version curVer = CurrentVersion;
-            int myPid = Environment.ProcessId;
-            string currentDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\', '/');
-
-            // 1. Terminate any older-version running HippoLay instances
-            foreach (Process p in Process.GetProcessesByName("Hippolay"))
+            if (!Directory.Exists(StageRoot)) return;
+            foreach (string folder in Directory.EnumerateDirectories(StageRoot))
             {
-                try
-                {
-                    if (p.Id == myPid) continue;
-                    string? exe = p.MainModule?.FileName;
-                    if (string.IsNullOrEmpty(exe)) continue;
-                    var fvi = FileVersionInfo.GetVersionInfo(exe);
-                    var procVer = new Version(Math.Max(0, fvi.FileMajorPart), Math.Max(0, fvi.FileMinorPart), Math.Max(0, fvi.FileBuildPart), 0);
-                    if (procVer < new Version(curVer.Major, curVer.Minor, curVer.Build, 0))
-                    {
-                        AppLogger.Info($"Terminating out-of-date instance Hippolay v{procVer} (PID {p.Id})");
-                        p.Kill(entireProcessTree: true);
-                    }
-                }
-                catch { }
-                finally { p.Dispose(); }
-            }
-
-            // 2. Delete temporary update downloads & scripts in %TEMP%\HippoLayUpdate
-            string tempDir = Path.Combine(Path.GetTempPath(), "HippoLayUpdate");
-            if (Directory.Exists(tempDir))
-            {
-                foreach (string file in Directory.GetFiles(tempDir))
-                {
-                    string name = Path.GetFileName(file);
-                    if (name.Equals("updater.log", StringComparison.OrdinalIgnoreCase)) continue;
-                    try
-                    {
-                        if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).TotalSeconds > 20 ||
-                            name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
-                            name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
-                        {
-                            File.Delete(file);
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            // 3. Delete any renamed-aside .old executables in current install directory
-            if (Directory.Exists(currentDir))
-            {
-                foreach (string oldFile in Directory.GetFiles(currentDir, "*.old*"))
-                {
-                    try { File.Delete(oldFile); } catch { }
-                }
-            }
-
-            // 4. Remove duplicate per-user install folders when not running from them
-            string[] legacyDirs =
-            [
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Hippolay"),
-            ];
-            foreach (string dir in legacyDirs)
-            {
-                try
-                {
-                    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
-                    string full = Path.GetFullPath(dir).TrimEnd('\\', '/');
-                    if (full.Equals(currentDir, StringComparison.OrdinalIgnoreCase)) continue;
-                    Directory.Delete(full, recursive: true);
-                }
-                catch { }
+                if (!Guid.TryParseExact(Path.GetFileName(folder), "N", out _) ||
+                    DateTime.UtcNow - Directory.GetLastWriteTimeUtc(folder) < TimeSpan.FromDays(14) ||
+                    (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
+                try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
-        catch { }
+        catch (Exception ex) { AppLogger.Error("UpdateService.Cleanup", ex); }
     }
+
 }
 
 public sealed record PatchNoteEntry(string Version, string Date, string[] Notes);
@@ -526,6 +443,13 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.14.0", "2026-12-21",
+        [
+            "Telemetry accuracy: frame-time lows now require real individual-frame measurements and sufficient sample counts.",
+            "Stability: last-known-good settings recovery, atomic configuration saves, and corrected media polling after session reset.",
+            "Dashboard: Segoe UI typography, adaptive toolbar, new Recon / Olive palette, responsive ultrawide layout and HUD safe area.",
+            "Updates: uniquely staged installer, download integrity checks, graceful shutdown and lock checks to prevent Windows error 32."
+        ]),
         new PatchNoteEntry("v2.13.0", "2026-12-19",
         [
             "Pro Telemetry & In-Game Frame-Time Graph: added 0.1% Low FPS, live RTSS-style ms frametime graph on in-game HUD, GPU VRAM/Watts/Clock/Fan %, CPU Watts/Clock, Post-Game Match Recap banner, and 1-click Shareable Benchmark Card PNG.",

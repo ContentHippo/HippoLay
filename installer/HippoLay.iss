@@ -2,7 +2,7 @@
 ; Produces: dist\Hippolay-Setup-<version>.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.13.0"
+#define MyAppVersion "2.14.0"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define PublishDir "..\publish\win-x64"
@@ -27,7 +27,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=no
+CloseApplications=yes
+AppMutex=Global\HippoLay_SingleInstance_Mutex
 RestartApplications=no
 
 [Languages]
@@ -75,8 +76,6 @@ Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.pdb"
 Type: files; Name: "{app}\*.deps.json"
 Type: files; Name: "{app}\*.runtimeconfig.json"
-Type: filesandordirs; Name: "{autopf32}\Hippolay"
-Type: filesandordirs; Name: "{localappdata}\Programs\Hippolay"
 
 [Code]
 procedure InitializeWizard();
@@ -103,7 +102,7 @@ begin
   DescLbl.Top := ShowcaseImg.Top + ShowcaseImg.Height + ScaleY(10);
   DescLbl.Width := ShowcasePage.SurfaceWidth;
   DescLbl.WordWrap := True;
-  DescLbl.Caption := 'Zero kernel bloat by default, Day & Dark mode Dashboard, interactive 16:9 HUD preview, and 1-click remote updates.';
+  DescLbl.Caption := 'Zero kernel bloat by default, Day & Dark mode Dashboard, interactive ultrawide HUD preview, and 1-click remote updates.';
 end;
 
 function PawnIOInstalled(): Boolean;
@@ -112,51 +111,4 @@ begin
          or RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
          or FileExists(ExpandConstant('{autopf}\PawnIO\PawnIO.sys'))
          or FileExists(ExpandConstant('{sys}\drivers\PawnIO.sys'));
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode, I: Integer;
-  AppDir, TargetExe, OldSlot: String;
-  FindRec: TFindRec;
-begin
-  AppDir := ExpandConstant('{app}');
-  TargetExe := AppDir + '\{#MyAppExeName}';
-
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM SteamMetricsOverlay.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  if FindFirst(TargetExe + '.old*', FindRec) then
-  begin
-    try
-      repeat
-        DeleteFile(AppDir + '\' + FindRec.Name);
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-
-  for I := 1 to 10 do
-  begin
-    if not FileExists(TargetExe) then Break;
-    if DeleteFile(TargetExe) then Break;
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(250);
-  end;
-
-  if FileExists(TargetExe) then
-  begin
-    for I := 1 to 50 do
-    begin
-      OldSlot := TargetExe + '.old.' + IntToStr(I);
-      DeleteFile(OldSlot);
-      if not FileExists(OldSlot) then
-      begin
-        if RenameFile(TargetExe, OldSlot) then Break;
-      end;
-    end;
-  end;
-
-  Result := '';
 end;

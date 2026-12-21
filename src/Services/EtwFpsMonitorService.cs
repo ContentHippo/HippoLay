@@ -506,8 +506,10 @@ public sealed class EtwFpsMonitorService : IDisposable
                 }
                 else
                 {
-                    // Long stall (>1s loading screen): clear pre-stall timestamps so post-stall rate recovers cleanly
+                    // A loading gap starts a fresh measurement window for FPS and lows.
                     _timestampsQpcMs.Clear();
+                    _intervalCount = 0;
+                    _intervalWriteIdx = 0;
                 }
             }
 
@@ -549,11 +551,13 @@ public sealed class EtwFpsMonitorService : IDisposable
 
             int? onePctLow = null;
             int? pointOnePctLow = null;
-            if (_intervalCount >= 20)
+            // Only report percentiles once enough actual frame intervals exist.
+            // Bounded stack storage avoids allocating a new array on each telemetry tick.
+            if (_intervalCount >= 100)
             {
-                double[] sorted = new double[_intervalCount];
-                Array.Copy(_intervalsMs, sorted, _intervalCount);
-                Array.Sort(sorted);
+                Span<double> sorted = stackalloc double[_intervalCount];
+                _intervalsMs.AsSpan(0, _intervalCount).CopyTo(sorted);
+                sorted.Sort();
 
                 int worst1Count = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.01));
                 double worst1Sum = 0;
@@ -566,6 +570,9 @@ public sealed class EtwFpsMonitorService : IDisposable
                 {
                     onePctLow = Math.Clamp((int)Math.Round(1000.0 / avgWorst1Dt), 1, fps);
                 }
+
+                if (_intervalCount < 1000)
+                    return new FpsSample(fps, onePctLow, null, frameTimeMs);
 
                 int worst01Count = Math.Max(1, (int)Math.Ceiling(_intervalCount * 0.001));
                 double worst01Sum = 0;

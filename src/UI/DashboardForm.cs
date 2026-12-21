@@ -20,7 +20,6 @@ public sealed class DashboardForm : Form
     private readonly Queue<float> _fpsHistory = new(HistoryCapacity);
     private readonly Queue<float> _gpuHistory = new(HistoryCapacity);
     private readonly Queue<float> _cpuHistory = new(HistoryCapacity);
-    private readonly List<int> _fpsSessionSamples = new(512);
     private readonly List<ClickTarget> _clickTargets = new(64);
     private readonly Stopwatch _sessionClock = Stopwatch.StartNew();
 
@@ -47,6 +46,7 @@ public sealed class DashboardForm : Form
     private int _pointOnePctLowFps;
 
     private int _targetScreenIndex;
+    public Rectangle? GameScreenBounds { get; set; }
     private bool _settingsOpen;
     private int _settingsSection; // 0=Appearance, 1=Widgets, 2=In-Game HUD, 3=Game & Perf, 4=Updates
     private bool _themeDropdownOpen;
@@ -299,12 +299,17 @@ public sealed class DashboardForm : Form
         Rectangle wa = screens[index].WorkingArea;
         bool portrait = wa.Height > wa.Width;
 
+        bool ultrawide = wa.Width >= 2.10f * wa.Height;
         int w = portrait
             ? Math.Max(400, (int)(wa.Width * 0.86))
+            : ultrawide ? Math.Min(3600, Math.Max(1300, (int)(wa.Width * 0.78)))
             : Math.Min(1140, Math.Max(820, (int)(wa.Width * 0.72)));
         int h = portrait
             ? Math.Min(940, Math.Max(560, (int)(wa.Height * 0.64)))
+            : ultrawide ? Math.Min(1080, Math.Max(520, (int)(wa.Height * 0.74)))
             : Math.Min(700, Math.Max(520, (int)(wa.Height * 0.72)));
+        w = Math.Min(w, wa.Width);
+        h = Math.Min(h, wa.Height);
 
         Size = new Size(w, h);
         Location = new Point(wa.Left + (wa.Width - w) / 2, wa.Top + (wa.Height - h) / 2);
@@ -328,29 +333,8 @@ public sealed class DashboardForm : Form
             _fpsSum += liveFps;
             _fpsSamples++;
 
-            if (_fpsSessionSamples.Count >= 600) _fpsSessionSamples.RemoveAt(0);
-            _fpsSessionSamples.Add(liveFps);
-            if (metrics.OnePctLowFps is > 0)
-            {
-                _onePctLowFps = metrics.OnePctLowFps.Value;
-            }
-            else if (_fpsSessionSamples.Count >= 10)
-            {
-                int[] sorted = _fpsSessionSamples.ToArray();
-                Array.Sort(sorted);
-                _onePctLowFps = sorted[Math.Max(0, (int)Math.Floor(sorted.Length * 0.01))];
-            }
-
-            if (metrics.PointOnePctLowFps is > 0)
-            {
-                _pointOnePctLowFps = metrics.PointOnePctLowFps.Value;
-            }
-            else if (_fpsSessionSamples.Count >= 20)
-            {
-                int[] sorted = _fpsSessionSamples.ToArray();
-                Array.Sort(sorted);
-                _pointOnePctLowFps = sorted[0];
-            }
+            _onePctLowFps = metrics.OnePctLowFps ?? 0;
+            _pointOnePctLowFps = metrics.PointOnePctLowFps ?? 0;
         }
 
         _targetFps = rawFps;
@@ -645,6 +629,8 @@ public sealed class DashboardForm : Form
     {
         if (disposing)
         {
+            _animTimer.Stop();
+            _animTimer.Dispose();
             _cachedBg?.Dispose();
             DisposeSprites();
         }
@@ -1007,16 +993,18 @@ public sealed class DashboardForm : Form
     // =========================================================================
     private void DrawTopWindowBar(Graphics g, Rectangle bounds, DashboardPalette palette)
     {
+        using var divider = new Pen(Color.FromArgb(90, palette.Primary), 1f);
+        g.DrawLine(divider, 14, (int)Px(46), bounds.Width - 14, (int)Px(46));
         float logoSz = Px(24);
         DrawHippoLogo(g, new RectangleF(18, 11, logoSz, logoSz), palette);
 
-        using var brandFont = new Font("Arial", Px(16f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var brandFont = new Font("Segoe UI", Px(16f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var whiteBrush = new SolidBrush(TextMainColor);
 
         float brandX = 24 + logoSz;
         g.DrawString("HippoLay", brandFont, whiteBrush, brandX, 13, StringFormat.GenericTypographic);
-        if (bounds.Width >= 560)
+        if (bounds.Width >= 1050 && !_isUpdating)
         {
             string ver = $"v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}";
             string tag = _metrics.IsGameDetected ? $"{ver}  \u25CF  GAME ACTIVE" : $"{ver}  \u00B7  DASHBOARD";
@@ -1025,7 +1013,7 @@ public sealed class DashboardForm : Form
             g.DrawString(tag, subFont, tagBrush, tagX, 16, StringFormat.GenericTypographic);
         }
 
-        if (_isUpdating && bounds.Width >= 780)
+        if (_isUpdating && bounds.Width >= 1180)
         {
             int barW = Math.Clamp(bounds.Width - 640, 180, 340);
             int barX = (bounds.Width - barW) / 2 + 20;
@@ -1041,7 +1029,7 @@ public sealed class DashboardForm : Form
         var minRect = new Rectangle(maxRect.Left - 28, y, 26, h);
         var pinRect = new Rectangle(minRect.Left - 42, y, 38, h);
 
-        if (bounds.Width >= 700)
+        if (bounds.Width >= 750 && !_isUpdating)
         {
             var resetRect = new Rectangle(pinRect.Left - 52, y, 48, h);
             DrawActionLink(g, resetRect, "Reset", palette.Secondary, false, ResetSessionStats);
@@ -1064,13 +1052,13 @@ public sealed class DashboardForm : Form
                 ApplyThemeChange();
             });
 
-            if (bounds.Width >= 830)
+            if (bounds.Width >= 900)
             {
                 bool cardSaved = Environment.TickCount64 < _cardCopiedFlashUntilMs;
                 var cardRect = new Rectangle(modeRect.Left - 62, y, 58, h);
                 DrawActionLink(g, cardRect, cardSaved ? "PNG!" : "Card", palette.Primary, cardSaved, ExportBenchmarkCardToClipboard);
 
-                if (_activeRecap is not null && !_recapVisible && bounds.Width >= 920)
+                if (_activeRecap is not null && !_recapVisible && bounds.Width >= 1180)
                 {
                     var recapRect = new Rectangle(cardRect.Left - 60, y, 56, h);
                     DrawActionLink(g, recapRect, "Recap", palette.Secondary, false, () => { _recapVisible = true; Invalidate(); });
@@ -1187,7 +1175,7 @@ public sealed class DashboardForm : Form
 
         drawIcon(g, new Rectangle(rect.Left, rect.Top + 6, rect.Width, Math.Max(20, rect.Height - 26)), col);
 
-        using var font = new Font("Arial", Px(11.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(11.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(active || hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new RectangleF(rect.Left, rect.Bottom - Px(20), rect.Width, Px(16)), sf);
@@ -1230,8 +1218,8 @@ public sealed class DashboardForm : Form
         int cy = bounds.Height / 2;
         DrawHippoLogo(g, new RectangleF(12, cy - 11, 22, 22), palette);
 
-        using var lblFont = new Font("Arial", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var valFont = new Font("Arial", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var mutedBrush = new SolidBrush(TextMutedColor);
         using var primBrush = new SolidBrush(palette.Primary);
         using var secBrush = new SolidBrush(palette.Secondary);
@@ -1373,8 +1361,8 @@ public sealed class DashboardForm : Form
         var r = _activeRecap;
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(140, palette.Primary));
 
-        using var tagFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var mainFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var tagFont = new Font("Segoe UI", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var mainFont = new Font("Segoe UI", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var primBrush = new SolidBrush(palette.Primary);
         using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
@@ -1487,6 +1475,15 @@ public sealed class DashboardForm : Form
             return;
         }
 
+        // Wide workspaces use a single row of independently reorderable metric cards.
+        // Keep lower widgets in a separate row rather than stretching the FPS hero across
+        // a 21:9 or 32:9 screen.
+        if (area.Width >= 1260 && area.Width >= area.Height * 2.10f)
+        {
+            DrawUltrawideView(g, area, palette, orderedCards);
+            return;
+        }
+
         // Landscape Dashboard Layout (respects custom drag/reorder DashboardCardOrder):
         bool hasHero = orderedCards.Count > 0;
         int row2Count = Math.Max(0, orderedCards.Count - 1);
@@ -1541,6 +1538,45 @@ public sealed class DashboardForm : Form
         }
     }
 
+    private void DrawUltrawideView(Graphics g, Rectangle area, DashboardPalette palette, List<int> orderedCards)
+    {
+        int gap = Math.Max(12, (int)Px(12));
+        var widgets = new List<(int Weight, Action<Rectangle> Draw)>();
+        if (_settings.WidgetSpotifyEnabled) widgets.Add((48, r => DrawSpotifyDeck(g, r, palette)));
+        if (_settings.WidgetActiveAppEnabled) widgets.Add((24, r => DrawTargetWidget(g, r, palette)));
+        if (_settings.WidgetClockEnabled) widgets.Add((23, r => DrawClockWidget(g, r, palette)));
+        if (_settings.WidgetNetworkEnabled) widgets.Add((21, r => DrawNetworkWidget(g, r, palette)));
+        if (_settings.WidgetStorageEnabled) widgets.Add((22, r => DrawStorageWidget(g, r, palette)));
+
+        int mainH = orderedCards.Count == 0 ? 0 : widgets.Count == 0
+            ? area.Height : Math.Clamp((int)(area.Height * 0.59f), 0, Math.Max(0, area.Height - gap));
+        if (orderedCards.Count > 0 && mainH > 0)
+        {
+            int cellW = (area.Width - gap * (orderedCards.Count - 1)) / orderedCards.Count;
+            int x = area.Left;
+            for (int i = 0; i < orderedCards.Count; ++i)
+            {
+                int w = i == orderedCards.Count - 1 ? area.Right - x : cellW;
+                DrawMainCardById(g, orderedCards[i], new Rectangle(x, area.Top, w, mainH), palette);
+                x += w + gap;
+            }
+        }
+
+        int widgetY = mainH > 0 ? area.Top + mainH + gap : area.Top;
+        int widgetH = area.Bottom - widgetY;
+        if (widgets.Count == 0 || widgetH < 74) return;
+        int totalWeight = widgets.Sum(w => w.Weight);
+        int usableW = area.Width - gap * (widgets.Count - 1);
+        int wx = area.Left;
+        for (int i = 0; i < widgets.Count; ++i)
+        {
+            int ww = i == widgets.Count - 1 ? area.Right - wx
+                : (int)(usableW * (widgets[i].Weight / (float)totalWeight));
+            widgets[i].Draw(new Rectangle(wx, widgetY, ww, widgetH));
+            wx += ww + gap;
+        }
+    }
+
     private void DrawStudioFpsButton(Graphics g, Rectangle rect, DashboardPalette palette)
     {
         bool hovered = DrawInteractiveCardShell(g, rect, palette.CardBg, palette.Primary, () =>
@@ -1557,7 +1593,7 @@ public sealed class DashboardForm : Form
         }
 
         int textX = rect.Width >= 420 ? rect.Left + 88 : rect.Left + 18;
-        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var mutedBrush = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var accentBrush = new SolidBrush(palette.Primary);
 
@@ -1565,7 +1601,7 @@ public sealed class DashboardForm : Form
 
         string fpsStr = _metrics.Fps.HasValue ? _metrics.Fps.Value.ToString(CultureInfo.InvariantCulture) : "0";
         float heroSize = Math.Clamp(Math.Min(rect.Height * 0.36f, rect.Width * 0.14f), 28f, 64f);
-        using var heroFont = new Font("Arial", heroSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var heroFont = new Font("Segoe UI", heroSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var heroBrush = new SolidBrush(_metrics.Fps.HasValue ? TextMainColor : TextMutedColor);
         g.DrawString(fpsStr, heroFont, heroBrush, textX - 2, rect.Top + Px(30), StringFormat.GenericTypographic);
 
@@ -1582,7 +1618,7 @@ public sealed class DashboardForm : Form
             string ftStr = dispFtMs.HasValue
                 ? $"{dispFtMs.Value.ToString("0.0", CultureInfo.InvariantCulture)} ms"
                 : "IDLE";
-            using var ftFont = new Font("Arial", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var ftFont = new Font("Segoe UI", Px(12.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             g.DrawString(ftStr, ftFont, accentBrush, textX, rect.Bottom - Px(26), StringFormat.GenericTypographic);
         }
 
@@ -1621,7 +1657,7 @@ public sealed class DashboardForm : Form
             string statsText = graphW >= 320
                 ? $"1% {lowS}  \u00B7  0.1% {low01S}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}"
                 : $"1% {lowS}  \u00B7  MIN {minS}  \u00B7  AVG {avgS}  \u00B7  MAX {maxS}";
-            using var stFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var stFont = new Font("Segoe UI", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var stSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             int topAvailW = (hudLeft - 10) - graphX;
             if (topAvailW >= 220)
@@ -1672,7 +1708,7 @@ public sealed class DashboardForm : Form
             gpuRightReserved = 76;
         }
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var accentBrush = new SolidBrush(palette.Primary);
         using var mutedBrush = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var titleSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
@@ -1693,7 +1729,7 @@ public sealed class DashboardForm : Form
 
         int gpuMaxTextW = Math.Max(64, rect.Width - gpuRightReserved - 16);
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.24f, rect.Width * 0.16f), 20f, 38f);
-        using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(heroCol);
         float heroY = rect.Top + Px(34);
         g.DrawString(heroStr, valFont, valBrush, new RectangleF(rect.Left + 14, heroY, gpuMaxTextW, valFont.Height + 4), titleSf);
@@ -1702,7 +1738,7 @@ public sealed class DashboardForm : Form
         string? gpuSub = igpuNoTemp ? "SHARED THERMAL" : _metrics.GpuName;
         if (!string.IsNullOrWhiteSpace(gpuSub) && subY + Px(14) <= rect.Bottom - 36)
         {
-            using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var subFont = new Font("Segoe UI", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             g.DrawString(gpuSub, subFont, mutedBrush, new RectangleF(rect.Left + 16, subY, gpuMaxTextW, Px(16)), titleSf);
             subY += Px(16);
         }
@@ -1723,7 +1759,7 @@ public sealed class DashboardForm : Form
 
             if (extras.Count > 0)
             {
-                using var exFont = new Font("Arial", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var exFont = new Font("Segoe UI", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
                 using var secBr = new SolidBrush(palette.Secondary);
                 g.DrawString(string.Join(" \u00B7 ", extras), exFont, secBr, new RectangleF(rect.Left + 16, subY, gpuMaxTextW, Px(15)), titleSf);
             }
@@ -1755,7 +1791,7 @@ public sealed class DashboardForm : Form
             cpuRightReserved = 76;
         }
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var accentBrush = new SolidBrush(palette.Secondary);
         using var titleSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
@@ -1771,7 +1807,7 @@ public sealed class DashboardForm : Form
 
         int cpuMaxTextW = Math.Max(64, rect.Width - cpuRightReserved - 16);
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.24f, rect.Width * 0.16f), 20f, 38f);
-        using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(heroCol);
         float heroY = rect.Top + Px(34);
         g.DrawString(heroStr, valFont, valBrush, new RectangleF(rect.Left + 14, heroY, cpuMaxTextW, valFont.Height + 4), titleSf);
@@ -1791,7 +1827,7 @@ public sealed class DashboardForm : Form
         }
         else if (!string.IsNullOrWhiteSpace(_metrics.CpuName) && subY + Px(14) <= rect.Bottom - 36)
         {
-            using var subFont = new Font("Arial", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var subFont = new Font("Segoe UI", Px(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
             using var muted = new SolidBrush(TextMutedColor);
             string cpuSub = _metrics.CpuTempC.HasValue ? _metrics.CpuName : $"{_metrics.CpuName} \u00B7 No Sensor";
             g.DrawString(cpuSub, subFont, muted, new RectangleF(rect.Left + 16, subY, cpuMaxTextW, Px(16)), titleSf);
@@ -1802,7 +1838,7 @@ public sealed class DashboardForm : Form
                 var cExtras = new List<string>(2);
                 if (_metrics.CpuPowerW.HasValue) cExtras.Add($"{Math.Round(_metrics.CpuPowerW.Value):0}W");
                 if (_metrics.CpuClockMhz.HasValue) cExtras.Add($"{Math.Round(_metrics.CpuClockMhz.Value):0} MHz");
-                using var exFont = new Font("Arial", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var exFont = new Font("Segoe UI", Px(10f), FontStyle.Bold, GraphicsUnit.Pixel);
                 using var primBr = new SolidBrush(palette.Primary);
                 g.DrawString(string.Join(" \u00B7 ", cExtras), exFont, primBr, new RectangleF(rect.Left + 16, subY, cpuMaxTextW, Px(15)), titleSf);
             }
@@ -1827,7 +1863,7 @@ public sealed class DashboardForm : Form
             ramIconW = 76;
         }
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var accentBrush = new SolidBrush(palette.Primary);
         using var mutedBrush = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var titleSf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
@@ -1856,13 +1892,13 @@ public sealed class DashboardForm : Form
             ? $"{_metrics.RamUsedGb.Value.ToString("0.0", CultureInfo.InvariantCulture)} GB"
             : "N/A";
         float valSize = Math.Clamp(Math.Min(rect.Height * 0.22f, rect.Width * 0.15f), 17f, rect.Height < 120 ? 22f : 36f);
-        using var valFont = new Font("Arial", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", valSize, FontStyle.Bold, GraphicsUnit.Pixel);
         float heroY = rect.Top + (rect.Height < 120 ? Px(28) : Px(34));
         g.DrawString(ramGb, valFont, TextMainBrush, new RectangleF(rect.Left + 14, heroY, ramMaxW, valFont.Height + 4), titleSf);
 
         if (_metrics.RamTotalGb.HasValue)
         {
-            using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var subFont = new Font("Segoe UI", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
             string subStr = $"OF {_metrics.RamTotalGb.Value:0} GB ({_settings.RamFormat})";
             float subY = heroY + valFont.Height + 2;
             if (rect.Height < 120)
@@ -1890,7 +1926,7 @@ public sealed class DashboardForm : Form
         int barY = rect.Bottom - 20;
         string pctStr = rawPct.HasValue ? $"{Math.Round(rawPct.Value):0}%" : "0%";
 
-        using var lFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(Color.FromArgb(140, 155, 175));
         using var accBrush = new SolidBrush(accent);
         using var rSf = new StringFormat { Alignment = StringAlignment.Far, FormatFlags = StringFormatFlags.NoWrap };
@@ -1956,8 +1992,8 @@ public sealed class DashboardForm : Form
             g.DrawArc(arcPen, arcRect, -90f, sweep);
         }
 
-        using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.19f, 10f, 16f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Math.Clamp(rect.Width * 0.105f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", Math.Clamp(rect.Width * 0.19f, 10f, 16f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Math.Clamp(rect.Width * 0.105f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(TextMainColor);
         using var subBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
@@ -1984,8 +2020,8 @@ public sealed class DashboardForm : Form
             g.DrawArc(arcPen, arcRect, 135f, sweep);
         }
 
-        using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.22f, 11f, 18f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Math.Clamp(rect.Width * 0.11f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", Math.Clamp(rect.Width * 0.22f, 11f, 18f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Math.Clamp(rect.Width * 0.11f, 7.5f, 10f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var valBrush = new SolidBrush(TextMainColor);
         using var subBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
@@ -2027,7 +2063,7 @@ public sealed class DashboardForm : Form
             }
         }
 
-        using var font = new Font("Arial", compact ? 10.5f : 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", compact ? 10.5f : 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var brush = new SolidBrush(TextMainColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         string txt = string.IsNullOrWhiteSpace(_updateProgressText) ? $"Updating... {_updatePercent:0}%" : _updateProgressText;
@@ -2054,7 +2090,7 @@ public sealed class DashboardForm : Form
         using var dot = new SolidBrush(isOn ? accent : Color.FromArgb(100, 112, 130));
         g.FillEllipse(dot, rect.Left + 7, rect.Top + 7, 6, 6);
 
-        using var font = new Font("Arial", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         Color txtCol = _settings.IsDayMode
             ? (isOn ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 88, 102, 122))
             : (isOn ? Color.White : Color.FromArgb(145, 158, 175));
@@ -2124,9 +2160,9 @@ public sealed class DashboardForm : Form
             g.Restore(st);
         }
 
-        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var trackFont = new Font("Arial", Px(13.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var volFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var trackFont = new Font("Segoe UI", Px(13.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var volFont = new Font("Segoe UI", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var chanBrush = new SolidBrush(chanAccent);
         using var greenBrush = new SolidBrush(spotifyGreen);
         using var mutedBrush = new SolidBrush(TextMutedColor);
@@ -2257,9 +2293,9 @@ public sealed class DashboardForm : Form
             g.DrawImage(_sprGamepad, rect.Right - 58, rect.Top + (rect.Height - 44) / 2, 44, 44);
         }
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var appFont = new Font("Arial", Math.Max(Px(14f), rect.Height * 0.17f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var appFont = new Font("Segoe UI", Math.Max(Px(14f), rect.Height * 0.17f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(Color.FromArgb(145, 160, 180));
         using var acc = new SolidBrush(_metrics.IsGameDetected ? palette.Primary : Color.FromArgb(135, 148, 168));
 
@@ -2282,9 +2318,9 @@ public sealed class DashboardForm : Form
     {
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
-        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var timeFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.21f, rect.Width * 0.16f), Px(13f), Px(26f)), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var timeFont = new Font("Segoe UI", Math.Clamp(Math.Min(rect.Height * 0.21f, rect.Width * 0.16f), Px(13f), Px(26f)), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(TextMutedColor);
         using var acc = new SolidBrush(_stopwatchRunning ? palette.Primary : palette.Secondary);
 
@@ -2323,9 +2359,9 @@ public sealed class DashboardForm : Form
     {
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
-        using var lblFont = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var valFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.20f, rect.Width * 0.14f), Px(13f), Px(24f)), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", Math.Clamp(Math.Min(rect.Height * 0.20f, rect.Width * 0.14f), Px(13f), Px(24f)), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Px(11f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(TextMutedColor);
         using var acc = new SolidBrush(palette.Primary);
 
@@ -2349,7 +2385,7 @@ public sealed class DashboardForm : Form
     {
         DrawCardSurface(g, rect, palette.CardBg, Color.FromArgb(255, 32, 38, 50));
 
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(TextMutedColor);
         using var acc = new SolidBrush(palette.Secondary);
 
@@ -2358,12 +2394,12 @@ public sealed class DashboardForm : Form
         string up = _metrics.NetUpMbps.HasValue ? _metrics.NetUpMbps.Value.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
         if (rect.Height < 96)
         {
-            using var valFont = new Font("Arial", Math.Clamp(rect.Width * 0.085f, Px(11.5f), Px(15f)), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var valFont = new Font("Segoe UI", Math.Clamp(rect.Width * 0.085f, Px(11.5f), Px(15f)), FontStyle.Bold, GraphicsUnit.Pixel);
             g.DrawString($"\u2193 {dn}  \u2191 {up} Mbps", valFont, acc, rect.Left + 16, rect.Bottom - valFont.Height - 12, StringFormat.GenericTypographic);
         }
         else
         {
-            using var valFont = new Font("Arial", Math.Clamp(Math.Min(rect.Height * 0.17f, rect.Width * 0.11f), Px(12f), Px(20f)), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var valFont = new Font("Segoe UI", Math.Clamp(Math.Min(rect.Height * 0.17f, rect.Width * 0.11f), Px(12f), Px(20f)), FontStyle.Bold, GraphicsUnit.Pixel);
             float dnY = rect.Top + 14 + Px(18);
             float upY = Math.Min(rect.Bottom - valFont.Height - 10, dnY + valFont.Height + 4);
             g.DrawString($"\u2193 {dn} Mbps", valFont, acc, rect.Left + 16, dnY, StringFormat.GenericTypographic);
@@ -2386,10 +2422,10 @@ public sealed class DashboardForm : Form
             : "IDLE";
 
         float heroPx = Math.Clamp(Math.Min(mainArea.Width * 0.22f, mainArea.Height * 0.36f), 54f, 128f);
-        using var heroFont = new Font("Arial", heroPx, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var subFont = new Font("Arial", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var lblFont = new Font("Arial", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var valFont = new Font("Arial", Px(18f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var heroFont = new Font("Segoe UI", heroPx, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var subFont = new Font("Segoe UI", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var lblFont = new Font("Segoe UI", Px(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var valFont = new Font("Segoe UI", Px(18f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var mutedBrush = new SolidBrush(Color.FromArgb(135, 148, 168));
         using var accentBrush = new SolidBrush(palette.Primary);
         using var secBrush = new SolidBrush(palette.Secondary);
@@ -2799,7 +2835,7 @@ public sealed class DashboardForm : Form
             g.FillRectangle(bar, rect.Left + 3, rect.Top + 6, 3, rect.Height - 12);
         }
 
-        using var font = new Font("Arial", Px(12.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(12.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(active || hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 12, rect.Top, rect.Width - 16, rect.Height), sf);
@@ -2829,6 +2865,7 @@ public sealed class DashboardForm : Form
             (DashboardThemePreset.FerrariRosso, "Ferrari Rosso", Color.FromArgb(0xFF, 0x2A, 0x3C)),
             (DashboardThemePreset.AmethystNeon, "Amethyst Neon", Color.FromArgb(0xC0, 0x84, 0xFC)),
             (DashboardThemePreset.StealthWhite, "Stealth White", Color.FromArgb(0xF8, 0xFA, 0xFC)),
+            (DashboardThemePreset.Recon, "Recon / Olive", Color.FromArgb(0xBE, 0xDB, 0x8A)),
             (DashboardThemePreset.Custom, "Custom Theme", Color.FromArgb(_settings.CustomPrimaryArgb))
         ];
 
@@ -3136,7 +3173,21 @@ public sealed class DashboardForm : Form
         });
         y += moStack ? stackStep + 4 : (int)Px(50);
 
-        int pvH = Math.Clamp(maxBottom - y - 14, 120, 165);
+        DrawToggleListRow(g, x, y, w, "Ultrawide HUD Safe Area",
+            "Keep HUD within the centre 16:9 region on wider screens", _settings.CenterHudOnUltrawide,
+            palette.Primary, () => { _settings.CenterHudOnUltrawide = !_settings.CenterHudOnUltrawide; ApplyThemeChange(); });
+        y += (int)Px(50);
+
+        DrawSettingRowHeader(g, x, y, w, "HUD preview aspect", "Auto follows your active gaming display");
+        y += (int)Px(35);
+        int[] aspects = [0, 16, 21, 32];
+        int aspectIndex = Math.Max(0, Array.IndexOf(aspects, _settings.HudPreviewAspect));
+        DrawUnderlineTabs(g, new Rectangle(x, y, w, 30), palette.Primary,
+            ["Auto", "16:9", "21:9", "32:9"], aspectIndex,
+            idx => { _settings.HudPreviewAspect = aspects[idx]; ApplyThemeChange(); });
+        y += (int)Px(42);
+
+        int pvH = Math.Clamp(maxBottom - y - 14, 120, 185);
         DrawIngameScreenPreview(g, new Rectangle(x, y, w, pvH), palette);
         return y + pvH + 10;
     }
@@ -3145,13 +3196,19 @@ public sealed class DashboardForm : Form
     {
         DrawCardSurface(g, rect, Color.FromArgb(255, 7, 9, 14), Color.FromArgb(42, 255, 255, 255));
 
-        // 16:9 simulated game monitor centered inside preview card
+        Rectangle monitor = GameScreenBounds ?? Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        float aspect = _settings.HudPreviewAspect switch
+        {
+            16 => 16f / 9f, 21 => 21f / 9f, 32 => 32f / 9f,
+            _ => Math.Clamp(monitor.Width / (float)Math.Max(1, monitor.Height), 0.5f, 5f)
+        };
         int pad = 10;
         int maxW = rect.Width - pad * 2;
         int maxH = rect.Height - pad * 2;
-        int scrW = Math.Min(maxW, (int)(maxH * 16f / 9f));
-        int scrH = (int)(scrW * 9f / 16f);
-        if (scrH > maxH) { scrH = maxH; scrW = (int)(scrH * 16f / 9f); }
+        if (maxW < 30 || maxH < 30) return;
+        int scrW = Math.Min(maxW, (int)(maxH * aspect));
+        int scrH = Math.Max(1, (int)(scrW / aspect));
+        if (scrH > maxH) { scrH = maxH; scrW = Math.Max(1, (int)(scrH * aspect)); }
         var scr = new Rectangle(rect.Left + (rect.Width - scrW) / 2, rect.Top + (rect.Height - scrH) / 2, scrW, scrH);
 
         using (var bgGrad = new LinearGradientBrush(scr, Color.FromArgb(255, 16, 24, 38), Color.FromArgb(255, 10, 14, 22), 90f))
@@ -3171,7 +3228,7 @@ public sealed class DashboardForm : Form
             g.DrawEllipse(guidePen, cx - 10, cy - 10, 20, 20);
         }
 
-        using (var hintFont = new Font("Arial", Math.Max(8f, scr.Height * 0.064f), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var hintFont = new Font("Segoe UI", Math.Max(8f, scr.Height * 0.064f), FontStyle.Bold, GraphicsUnit.Pixel))
         using (var hintBrush = new SolidBrush(Color.FromArgb(65, 160, 178, 200)))
         {
             bool hudTop = _settings.Corner is OverlayCorner.TopLeft or OverlayCorner.TopRight;
@@ -3183,6 +3240,17 @@ public sealed class DashboardForm : Form
             var hintBox = new RectangleF(scr.Left + 8, scr.Top + 6, scr.Width - 16, scr.Height - 12);
             g.DrawString("CLICK ANY CORNER TO POSITION", hintFont, hintBrush, hintBox, hintSf);
         }
+
+        // The physical screen remains visible; positioning follows the selected safe area.
+        Rectangle hudScreen = scr;
+        if (_settings.CenterHudOnUltrawide && aspect > 16f / 9f)
+        {
+            int safeW = Math.Min(scr.Width, (int)(scr.Height * 16f / 9f));
+            hudScreen = new Rectangle(scr.Left + (scr.Width - safeW) / 2, scr.Top, safeW, scr.Height);
+            using var safePen = new Pen(Color.FromArgb(140, palette.Primary), 1f) { DashStyle = DashStyle.Dash };
+            g.DrawRectangle(safePen, hudScreen);
+        }
+        scr = hudScreen;
 
         // 4 clickable corner hitboxes
         int hw = scr.Width / 2;
@@ -3421,7 +3489,6 @@ public sealed class DashboardForm : Form
         _fpsSamples = 0;
         _onePctLowFps = 0;
         _pointOnePctLowFps = 0;
-        _fpsSessionSamples.Clear();
     }
 
     private void ResetSessionStats()
@@ -3432,7 +3499,6 @@ public sealed class DashboardForm : Form
         _fpsSamples = 0;
         _onePctLowFps = 0;
         _pointOnePctLowFps = 0;
-        _fpsSessionSamples.Clear();
         _fpsHistory.Clear();
         _gpuHistory.Clear();
         _cpuHistory.Clear();
@@ -3489,7 +3555,7 @@ public sealed class DashboardForm : Form
             g.FillEllipse(dot, rect.Left + rect.Width / 2f - 2f, rect.Bottom - 3f, 4f, 4f);
         }
 
-        using var font = new Font("Arial", Px(12f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(12f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         Color textCol = isDanger
             ? (hovered ? Color.FromArgb(255, 130, 138) : Color.FromArgb(225, 100, 108))
             : (active || hovered ? TextMainColor : TextMutedColor);
@@ -3723,15 +3789,15 @@ public sealed class DashboardForm : Form
 
     private void DrawSectionTitle(Graphics g, int x, int y, string title, Color accent)
     {
-        using var font = new Font("Arial", Px(13.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(13.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var brush = new SolidBrush(accent);
         g.DrawString(title, font, brush, x, y);
     }
 
     private void DrawSettingRowHeader(Graphics g, int x, int y, int w, string title, string subtitle)
     {
-        using var tFont = new Font("Arial", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var sFont = new Font("Arial", Px(12f), FontStyle.Regular, GraphicsUnit.Pixel);
+        using var tFont = new Font("Segoe UI", Px(14f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var sFont = new Font("Segoe UI", Px(12f), FontStyle.Regular, GraphicsUnit.Pixel);
         using var sBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         int safeW = Math.Max(80, w);
@@ -3760,7 +3826,7 @@ public sealed class DashboardForm : Form
 
     private void DrawMiniSwitchGroup(Graphics g, int rightX, int y, (string Label, bool IsOn, Color Accent, Action OnToggle)[] items)
     {
-        using var font = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         int h = (int)Px(24);
         int gap = (int)Px(5);
         int curRight = rightX;
@@ -3787,7 +3853,7 @@ public sealed class DashboardForm : Form
         using var dot = new SolidBrush(isOn ? accent : Color.FromArgb(95, 108, 125));
         g.FillEllipse(dot, rect.Left + 8, rect.Top + 7, 8, 8);
 
-        using var font = new Font("Arial", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(isOn ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 20, rect.Top, rect.Width - 22, rect.Height), sf);
@@ -3796,7 +3862,7 @@ public sealed class DashboardForm : Form
     private void DrawUnderlineTabs(Graphics g, Rectangle rect, Color accent, string[] labels, int selectedIndex, Action<int> onSelect)
     {
         float tabW = rect.Width / (float)labels.Length;
-        using var font = new Font("Arial", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
 
         for (int i = 0; i < labels.Length; i++)
@@ -3846,7 +3912,7 @@ public sealed class DashboardForm : Form
         g.FillEllipse(orb, rect.Left + 6, rect.Top + 6, 16, 16);
         g.DrawEllipse(ring, rect.Left + 6, rect.Top + 6, 16, 16);
 
-        using var font = new Font("Arial", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 28, rect.Top, rect.Width - 30, rect.Height), sf);
@@ -3869,7 +3935,7 @@ public sealed class DashboardForm : Form
         using var dot = new SolidBrush(swatch);
         g.FillEllipse(dot, rect.Left + 12, rect.Top + 10, 12, 12);
 
-        using var font = new Font("Arial", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(TextMainColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         g.DrawString(label, font, txt, new Rectangle(rect.Left + 32, rect.Top, rect.Width - 60, rect.Height), sf);
@@ -3890,7 +3956,7 @@ public sealed class DashboardForm : Form
         g.FillPath(bg, path);
         g.DrawPath(border, path);
 
-        using var font = new Font("Arial", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
 
         for (int i = 0; i < items.Length; i++)
@@ -3924,13 +3990,12 @@ public sealed class DashboardForm : Form
         _fpsSamples = 0;
         _onePctLowFps = 0;
         _pointOnePctLowFps = 0;
-        _fpsSessionSamples.Clear();
         Invalidate();
     }
 
     private void PollSpotifyTitleIfNeeded()
     {
-        long now = _sessionClock.ElapsedMilliseconds;
+        long now = Environment.TickCount64;
         if (now - _lastSpotifyPollMs < 1500) return;
         _lastSpotifyPollMs = now;
 
@@ -3996,7 +4061,7 @@ public sealed class DashboardForm : Form
             MinimizeBox = false,
             BackColor = Color.FromArgb(16, 20, 28),
             ForeColor = Color.White,
-            Font = new Font("Arial", 9.5f)
+            Font = new Font("Segoe UI", 9.5f)
         };
 
         var lblSearch = new Label { Text = "Search Song, Artist, or paste Spotify URI / Link:", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
@@ -4054,7 +4119,7 @@ public sealed class DashboardForm : Form
             MinimizeBox = false,
             BackColor = Color.FromArgb(16, 20, 28),
             ForeColor = Color.White,
-            Font = new Font("Arial", 9.5f)
+            Font = new Font("Segoe UI", 9.5f)
         };
 
         var lbl = new Label { Text = "Enter update source (e.g. ContentHippo/HippoLay):", Location = new Point(16, 14), AutoSize = true, ForeColor = Color.FromArgb(170, 184, 202) };
@@ -4082,7 +4147,7 @@ public sealed class DashboardForm : Form
             MinimizeBox = false,
             BackColor = Color.FromArgb(14, 18, 26),
             ForeColor = Color.White,
-            Font = new Font("Arial", 9.5f)
+            Font = new Font("Segoe UI", 9.5f)
         };
 
         var header = new Label
@@ -4090,7 +4155,7 @@ public sealed class DashboardForm : Form
             Text = isPostUpdate ? $"What's New in HippoLay {curVer}" : "HippoLay Release History & Patch Notes",
             Location = new Point(18, 14),
             AutoSize = true,
-            Font = new Font("Arial", 12f),
+            Font = new Font("Segoe UI", 12f),
             ForeColor = palette.Primary
         };
 
@@ -4115,7 +4180,7 @@ public sealed class DashboardForm : Form
             BackColor = Color.FromArgb(20, 26, 36),
             ForeColor = Color.FromArgb(225, 232, 242),
             BorderStyle = BorderStyle.FixedSingle,
-            Font = new Font("Arial", 9.5f),
+            Font = new Font("Segoe UI", 9.5f),
             Text = sb.ToString().TrimEnd()
         };
         box.SelectionStart = 0;
@@ -4130,7 +4195,7 @@ public sealed class DashboardForm : Form
             FlatStyle = FlatStyle.Flat,
             BackColor = palette.Primary,
             ForeColor = Color.Black,
-            Font = new Font("Arial", 9.5f)
+            Font = new Font("Segoe UI", 9.5f)
         };
         btnOk.FlatAppearance.BorderSize = 0;
         btnOk.Click += (_, _) => dlg.Close();

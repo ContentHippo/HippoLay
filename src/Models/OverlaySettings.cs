@@ -46,7 +46,8 @@ public enum DashboardThemePreset
     FerrariRosso,
     AmethystNeon,
     StealthWhite,
-    Custom
+    Custom,
+    Recon
 }
 
 public enum DashboardViewMode
@@ -116,6 +117,9 @@ public sealed class OverlaySettings
     public string FontFamily { get; set; } = "Consolas";
     public float FontSizePt { get; set; } = 10.5f;
     public int MarginPx { get; set; } = 12;
+    public bool CenterHudOnUltrawide { get; set; } = false;
+    // 0 = physical gaming monitor, 16 / 21 / 32 = explicit preview aspect.
+    public int HudPreviewAspect { get; set; } = 0;
     public byte Opacity { get; set; } = 245;
     public int RefreshIntervalMs { get; set; } = 500;
 
@@ -317,6 +321,13 @@ public sealed class OverlaySettings
                 Color.FromArgb(255, 12, 13, 16),
                 Color.FromArgb(255, 7, 8, 10),
                 Color.FromArgb(225, 22, 24, 29)),
+
+            DashboardThemePreset.Recon => new(
+                Color.FromArgb(255, 0xBE, 0xDB, 0x8A),
+                Color.FromArgb(255, 0xD9, 0xB7, 0x77),
+                Color.FromArgb(255, 18, 23, 21),
+                Color.FromArgb(255, 8, 12, 11),
+                Color.FromArgb(240, 25, 33, 29)),
 
             DashboardThemePreset.Custom => new(
                 Color.FromArgb(CustomPrimaryArgb),

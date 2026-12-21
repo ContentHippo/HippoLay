@@ -13,7 +13,7 @@ $root = $PSScriptRoot
 $publishDir = Join-Path $root 'publish\win-x64'
 $issPath = Join-Path $root 'installer\HippoLay.iss'
 
-if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue) -or -not (dotnet --list-sdks | Where-Object { $_ -match '^8\.' })) {
     throw 'dotnet SDK not found. Install .NET 8 SDK: winget install Microsoft.DotNet.SDK.8'
 }
 
@@ -21,6 +21,7 @@ $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
 
 Write-Host "==> Publishing HippoLay (win-x64, SelfContained=$selfContained)..." -ForegroundColor Cyan
 dotnet publish (Join-Path $root 'HippoLay.csproj') `
+    -f net8.0-windows `
     -c Release `
     -r win-x64 `
     --self-contained $selfContained `

@@ -31,6 +31,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private SystemMetrics _latestMetrics;
     private int _topmostTickCounter;
     private string _declinedUpdateVersion = string.Empty;
+    private bool _updateInProgress;
     private bool _wasGameActive;
     private readonly BenchmarkLogger _benchmarkLogger = new();
     private readonly DiscordRpcHelper _discordRpc = new();
@@ -45,7 +46,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     private Screen? _activeGameScreen;
     private int _trackedGamePid;
     private string? _trackedGameExe;
-    private readonly Queue<int> _fpsLowQueue = new(180);
 
     public TrayApplicationContext()
     {
@@ -190,6 +190,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         HardwareSnapshot hw = _latestHardware.Value;
         bool shouldShowOverlay = _gameDetection.ShouldDisplayOverlay(_settings, out string? activeExe, out Screen? activeScreen, out int activeGamePid);
         _activeGameScreen = activeScreen;
+        _dashboardForm.GameScreenBounds = activeScreen?.Bounds;
 
         int fpsTargetPid = 0;
         if (shouldShowOverlay && activeGamePid > 4)
@@ -198,7 +199,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 _trackedGamePid = activeGamePid;
                 _trackedGameExe = activeExe;
-                _fpsLowQueue.Clear();
                 _dashboardForm.ResetFpsStatsForNewGame();
             }
             fpsTargetPid = activeGamePid;
@@ -220,13 +220,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         FpsSample fpsSample = fpsTargetPid > 4 ? _fpsMonitor.GetFpsForPid(fpsTargetPid) : default;
         int? fps = fpsSample.Fps;
-        if (fps is > 0 and int liveFps)
-        {
-            if (_fpsLowQueue.Count >= 180) _fpsLowQueue.Dequeue();
-            _fpsLowQueue.Enqueue(liveFps);
-        }
-
-        int? onePctLow = fpsSample.OnePctLowFps ?? (fps.HasValue ? ComputeOnePctLow() : null);
+        // Use only measured individual-frame statistics; sampled FPS is not a percentile.
+        int? onePctLow = fpsSample.OnePctLowFps;
         float? frameTimeMs = fpsSample.FrameTimeMs.HasValue
             ? (float)fpsSample.FrameTimeMs.Value
             : (fps is > 0 ? 1000f / fps.Value : null);
@@ -389,7 +384,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        int? hudLow = _latestMetrics.OnePctLowFps ?? ComputeOnePctLow();
+        int? hudLow = _latestMetrics.OnePctLowFps;
         string text = FormatMetrics(_latestMetrics, _settings, hudLow, _hudStopwatch.IsRunning, _hudStopwatch.Elapsed);
         int ftCount = _settings.ShowOverlayFrameGraph && fpsTargetPid > 4
             ? _fpsMonitor.CopyRecentFrameTimes(fpsTargetPid, _hudFrameTimesBuf)
@@ -400,14 +395,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             forceRedraw,
             _activeGameScreen,
             ftCount >= 4 ? _hudFrameTimesBuf.AsSpan(0, ftCount) : default);
-    }
-
-    private int? ComputeOnePctLow()
-    {
-        if (_fpsLowQueue.Count < 10) return null;
-        int[] sorted = _fpsLowQueue.ToArray();
-        Array.Sort(sorted);
-        return sorted[Math.Max(0, (int)Math.Floor(sorted.Length * 0.01))];
     }
 
     private void CaptureGameScreenshot()
@@ -641,11 +628,21 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private async Task CheckForUpdatesAsync(bool interactive)
     {
+        if (_dashboardForm.IsDisposed || !_dashboardForm.IsHandleCreated) return;
+        if (_dashboardForm.InvokeRequired)
+        {
+            _dashboardForm.BeginInvoke((Action)(() => _ = CheckForUpdatesAsync(interactive)));
+            return;
+        }
+        if (_updateInProgress) return;
+        _updateInProgress = true;
+        try
+        {
         if (string.IsNullOrWhiteSpace(_settings.UpdateManifestUrl))
         {
             if (interactive)
             {
-                _dashboardForm.SetUpdateStatus("Set Update Source (Drive ID / URL) first.");
+                _dashboardForm.SetUpdateStatus("Set a GitHub repository or release installer URL first.");
             }
             return;
         }
@@ -661,7 +658,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             }
         }
 
-        ApplyOnUi(async () =>
         {
             _dashboardForm.SetUpdateStatus(check.StatusMessage);
             if (!check.UpdateAvailable || string.IsNullOrEmpty(check.DownloadUrl))
@@ -713,7 +709,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _dashboardForm.SetUpdateProgress(true, prog.Percent, text);
                     _dashboardForm.SetUpdateStatus(text);
                 }),
-                _pollCts.Token);
+                _pollCts.Token, check.Sha256);
 
             if (!ok)
             {
@@ -721,7 +717,18 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _dashboardForm.SetUpdateStatus(msg);
                 MessageBox.Show(_dashboardForm, msg, "HippoLay Update Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-        });
+        }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("CheckForUpdatesAsync", ex);
+            if (!_dashboardForm.IsDisposed)
+            {
+                _dashboardForm.SetUpdateProgress(false, 0, string.Empty);
+                _dashboardForm.SetUpdateStatus(ex.Message);
+            }
+        }
+        finally { _updateInProgress = false; }
     }
 
     private void OpenDashboardSettings()

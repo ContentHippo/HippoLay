@@ -201,12 +201,20 @@ public sealed class OverlayForm : Form
         Screen primary = targetScreen ?? Screen.PrimaryScreen ?? Screen.AllScreens[0];
         Rectangle screenBounds = primary.Bounds;
         Rectangle workArea = primary.WorkingArea;
+        if (settings.CenterHudOnUltrawide && screenBounds.Width > screenBounds.Height * (16f / 9f))
+        {
+            int safeWidth = (int)(screenBounds.Height * (16f / 9f));
+            screenBounds = new Rectangle(screenBounds.Left + (screenBounds.Width - safeWidth) / 2,
+                screenBounds.Top, safeWidth, screenBounds.Height);
+            workArea = Rectangle.Intersect(workArea, screenBounds);
+            if (workArea.IsEmpty) workArea = screenBounds;
+        }
 
         bool drawGraph = settings.ShowOverlayFrameGraph && frameTimesMs.Length >= 4;
         float lastFt = drawGraph ? frameTimesMs[^1] : 0f;
 
         Color textColor = settings.ResolveTextColor();
-        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}";
+        string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}|{workArea}";
 
         if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
         {
@@ -392,7 +400,7 @@ public sealed class OverlayForm : Form
         Rectangle bounds,
         Rectangle workArea)
     {
-        return corner switch
+        Point candidate = corner switch
         {
             OverlayCorner.TopLeft => new Point(bounds.Left + margin, bounds.Top + margin),
             OverlayCorner.TopRight => new Point(bounds.Right - size.Width - margin, bounds.Top + margin),
@@ -400,6 +408,9 @@ public sealed class OverlayForm : Form
             OverlayCorner.BottomLeft => new Point(workArea.Left + margin, workArea.Bottom - size.Height - margin),
             _ => new Point(bounds.Left + margin, bounds.Top + margin)
         };
+        Rectangle limit = corner is OverlayCorner.BottomLeft or OverlayCorner.BottomRight ? workArea : bounds;
+        return new Point(Math.Clamp(candidate.X, limit.Left, Math.Max(limit.Left, limit.Right - size.Width)),
+            Math.Clamp(candidate.Y, limit.Top, Math.Max(limit.Top, limit.Bottom - size.Height)));
     }
 
     private void ApplyLayeredBitmap(Bitmap bitmap, Point destination, byte opacity)

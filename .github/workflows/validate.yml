@@ -1,0 +1,86 @@
+name: Build and test HippoLay
+on:
+  push:
+    branches: ["main", "v2.14.0-dev"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version to prepare as a draft release (main only, e.g. 2.14.0)"
+        required: false
+        type: string
+        default: ""
+permissions:
+  contents: read
+jobs:
+  validate-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Source regression checks
+        shell: pwsh
+        run: ./docs/validate-source.ps1
+      - name: Publish Windows build
+        shell: pwsh
+        run: dotnet publish HippoLay.csproj -f net8.0-windows -c Release -r win-x64 --self-contained true -o publish/win-x64
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\HippoLay.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test upgrade from previous public version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content HippoLay.csproj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          ./docs/test-installer-upgrade.ps1 -PreviousVersion '2.13.0' -ExpectedVersion $version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HippoLay-Windows-preview
+          path: dist/Hippolay-Setup-*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-logs
+          path: ${{ runner.temp }}/hippolay-upgrade-smoke/*.log
+          if-no-files-found: ignore
+  prepare-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_version != ''
+    needs: validate-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HippoLay-Windows-preview
+          path: release
+      - name: Create draft release from validated installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          $version = $env:RELEASE_VERSION
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
+          $setup = Get-Item "release/Hippolay-Setup-$version.exe" -ErrorAction Stop
+          $notes = @"
+          ## HippoLay v$version
+          - Fixed the installer handoff that can cause Windows sharing violation (Error 32).
+          - Added 21:9 and 32:9 dashboard and HUD support, including a centered 16:9 safe area.
+          - Improved telemetry accuracy, settings recovery and update diagnostics.
+
+          **Upgrading from v2.13.0 or older:** fully exit HippoLay from the system tray, then run the installer manually once. Automatic updates in older versions can misidentify installer files. Subsequent releases will use the repaired updater.
+
+          The Windows project, installer and automated upgrade smoke test passed. Real in-game ultrawide behavior and the live in-app update handoff still require user verification.
+          "@
+          $notes | Set-Content release-notes.md
+          gh release create "v$version" $setup.FullName --target $env:GITHUB_SHA --title "HippoLay v$version" --notes-file release-notes.md --draft
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
