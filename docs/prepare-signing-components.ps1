@@ -24,7 +24,9 @@ $uninstaller = @(Get-ChildItem -LiteralPath $uninstallers -File)
 if ($uninstaller.Count -ne 1) { throw "Expected exactly one generated unsigned uninstaller, found $($uninstaller.Count). See $log" }
 function Assert-Product([string]$Path) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
-    if ($info.ProductName -cne 'HippoLay' -or $info.ProductVersion -cne $Version) {
+    # Inno's generated PE version strings are space-padded to a fixed length.
+    # Strip only padding; do not accept other product names or versions.
+    if (($info.ProductName ?? '').TrimEnd(' ') -cne 'HippoLay' -or ($info.ProductVersion ?? '').TrimEnd(' ') -cne $Version) {
         throw "Unexpected product metadata: $Path ($($info.ProductName), $($info.ProductVersion))"
     }
 }

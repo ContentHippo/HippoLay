@@ -114,7 +114,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = "dist/Hippolay-Setup-$env:VERSION.exe"
           $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $setup).Path)
-          if ($info.ProductName -cne 'HippoLay' -or $info.ProductVersion -cne $env:VERSION) { throw 'Installer product metadata mismatch.' }
+          if (($info.ProductName ?? '').TrimEnd(' ') -cne 'HippoLay' -or ($info.ProductVersion ?? '').TrimEnd(' ') -cne $env:VERSION) { throw 'Installer product metadata mismatch.' }
       - name: Upload setup for signing
         if: github.event_name == 'workflow_dispatch' && !inputs.prepare_only
         id: setup

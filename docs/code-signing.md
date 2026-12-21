@@ -11,3 +11,5 @@
 The prepare-only workflow runs without credentials and intentionally uploads unsigned component samples; do not publish them. The signed installer excludes PawnIO's official third-party installer (which already has its own signature and license); users may install it separately from https://pawnio.eu/.
 
 The signed uninstaller is included via Inno Setup's `SignedUninstaller` mechanism, so the installer's temporary executable copies and installed uninstaller can retain a trusted signature. The project is not yet claiming Smart App Control compatibility: test the first production-signed release on a Windows 11 system with that feature enabled.
+
+Inno Setup pads PE version strings with trailing spaces. The local metadata checks strip this padding only; SignPath must validate the sample artifacts against the exact product/version restrictions during onboarding. Do not loosen those restrictions to allow unrelated binaries.
