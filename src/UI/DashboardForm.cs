@@ -3014,6 +3014,27 @@ public sealed class DashboardForm : Form
         int rowStep = (int)Px(48);
         y += (int)Px(32);
 
+        DrawToggleListRow(g, x, y, w, "Show Spotify / Music", "Show or hide the music and audio panel on the dashboard", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
+        {
+            _settings.WidgetSpotifyEnabled = !_settings.WidgetSpotifyEnabled;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
+        DrawToggleListRow(g, x, y, w, "Show Active Target", "Show or hide the active application panel", _settings.WidgetActiveAppEnabled, palette.Primary, () =>
+        {
+            _settings.WidgetActiveAppEnabled = !_settings.WidgetActiveAppEnabled;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
+        DrawToggleListRow(g, x, y, w, "Show Clock", "Show or hide the clock and uptime panel", _settings.WidgetClockEnabled, palette.Primary, () =>
+        {
+            _settings.WidgetClockEnabled = !_settings.WidgetClockEnabled;
+            ApplyThemeChange();
+        });
+        y += rowStep;
+
         bool mStack = w < 560;
         DrawSettingRowHeader(g, x, y, mStack ? w : w - 270, "Main Telemetry Cards", "Choose which hardware cards appear on Dashboard");
         DrawMiniSwitchGroup(g, mStack ? x + Math.Min(w, 260) : x + w, mStack ? y + (int)Px(34) : y + 2,
@@ -3049,27 +3070,6 @@ public sealed class DashboardForm : Form
         y += ordStack ? (int)Px(68) : rowStep;
 
         DrawToggleListRow(g, x, y, w, "Mini-Bar Dock Mode", "Morphs window into a sleek 56px horizontal top/bottom telemetry bar", _settings.MiniBarDockMode, palette.Secondary, ToggleMiniBarDockMode);
-        y += rowStep;
-
-        DrawToggleListRow(g, x, y, w, "Show Music & Audio", "Universal track title (Spotify/YT Music/Apple/VLC) + Game/Discord/Web/Mic mixer", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
-        {
-            _settings.WidgetSpotifyEnabled = !_settings.WidgetSpotifyEnabled;
-            ApplyThemeChange();
-        });
-        y += rowStep;
-
-        DrawToggleListRow(g, x, y, w, "Active Target App Widget", "Displays foreground game or standby status", _settings.WidgetActiveAppEnabled, palette.Primary, () =>
-        {
-            _settings.WidgetActiveAppEnabled = !_settings.WidgetActiveAppEnabled;
-            ApplyThemeChange();
-        });
-        y += rowStep;
-
-        DrawToggleListRow(g, x, y, w, "Clock, Uptime & Stopwatch Widget", "Shows local time, session uptime, and interactive cooldown timer", _settings.WidgetClockEnabled, palette.Primary, () =>
-        {
-            _settings.WidgetClockEnabled = !_settings.WidgetClockEnabled;
-            ApplyThemeChange();
-        });
         y += rowStep;
 
         DrawToggleListRow(g, x, y, w, "Network Throughput Widget", "Live \u2193/\u2191 Mbps bandwidth readout", _settings.WidgetNetworkEnabled, palette.Secondary, () =>
@@ -4002,7 +4002,7 @@ public sealed class DashboardForm : Form
     private void DrawUnderlineTabs(Graphics g, Rectangle rect, Color accent, string[] labels, int selectedIndex, Action<int> onSelect)
     {
         float tabW = rect.Width / (float)labels.Length;
-        using var font = new Font("Segoe UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", Math.Max(11f, Px(11f)), FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
 
         for (int i = 0; i < labels.Length; i++)
@@ -4022,7 +4022,7 @@ public sealed class DashboardForm : Form
             }
 
             using var txt = new SolidBrush(sel ? TextMainColor : TextMutedColor);
-            g.DrawString(labels[i], font, txt, r, sf);
+            ResponsiveText.Draw(g, labels[i], font, txt, r, sf);
         }
     }
 
