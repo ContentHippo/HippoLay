@@ -1248,8 +1248,8 @@ public sealed class DashboardForm : Form
         void DrawPillMetric(string tag, string val, Brush tagBr, Brush valBr, int segW)
         {
             if (x + segW > bounds.Width - rightReserve) return;
-            g.DrawString(tag, lblFont, tagBr, x, cy - 15);
-            g.DrawString(val, valFont, valBr, x, cy - 2);
+            ResponsiveText.Draw(g, tag, lblFont, tagBr, new RectangleF(x, cy - 17, segW - 14, 16));
+            ResponsiveText.Draw(g, val, valFont, valBr, new RectangleF(x, cy - 1, segW - 14, 19));
             using var sep = new Pen(GlassSurface(26, 22), 1f);
             g.DrawLine(sep, x + segW - 8, 10, x + segW - 8, bounds.Height - 10);
             x += segW;
@@ -1263,7 +1263,7 @@ public sealed class DashboardForm : Form
         {
             var spRect = new Rectangle(x, 12, 74, bounds.Height - 24);
             float cap = Math.Max(_settings.FpsTargetCap, _smoothedFps > 144 ? 240f : 144f);
-            DrawSparkline(g, spRect, _fpsHistory, palette.Primary, cap, fillArea: true);
+            DrawSparkline(g, spRect, _fpsHistory, palette.Primary, cap, fillArea: false);
             x += 86;
         }
 
@@ -2517,53 +2517,21 @@ public sealed class DashboardForm : Form
     // =========================================================================
     private void DrawSidebarSettings(Graphics g, Rectangle area, DashboardPalette palette)
     {
-        bool portrait = area.Width < Math.Max(580, Px(510));
-        string[] navItems = portrait
-            ? ["Theme", "Dash", "HUD", "Games", "Updates", "PC"]
-            : ["Appearance & Audio", "Dashboard Layout", "In-Game HUD", "Gaming & Performance", "Updates", "PC Activity"];
-
-        Rectangle bodyRect;
-        if (portrait)
-        {
-            DrawUnderlineTabs(g, new Rectangle(area.Left, area.Top, area.Width, 32), palette.Primary, navItems, _settingsSection, idx =>
+        bool compact = area.Width < (int)Px(760);
+        string[] navItems = compact
+            ? ["Theme", "Cards", "HUD", "Games", "Updates", "PC"]
+            : ["Appearance", "Dashboard", "HUD", "Gaming", "Updates", "PC Activity"];
+        int tabHeight = (int)Px(38);
+        DrawUnderlineTabs(g, new Rectangle(area.Left, area.Top, area.Width, tabHeight),
+            palette.Primary, navItems, _settingsSection, idx =>
             {
                 _settingsSection = idx;
                 _settingsScroll = 0;
                 _themeDropdownOpen = false;
                 Invalidate();
             });
-            bodyRect = new Rectangle(area.Left, area.Top + 42, area.Width, area.Height - 42);
-        }
-        else
-        {
-            int railW = Math.Min((int)Px(205), Math.Max(150, area.Width / 3));
-            var railRect = new Rectangle(area.Left, area.Top, railW, area.Height);
-            DrawCardSurface(g, railRect, palette.CardBg, Color.FromArgb(28, 34, 46));
-
-            for (int i = 0; i < navItems.Length; i++)
-            {
-                int idx = i;
-                DrawSidebarNavItem(g, new Rectangle(railRect.Left + 8, railRect.Top + 12 + i * (int)Px(38), railW - 16, (int)Px(32)),
-                    navItems[i], palette.Primary, _settingsSection == idx, () =>
-                    {
-                        _settingsSection = idx;
-                        _settingsScroll = 0;
-                        _themeDropdownOpen = false;
-                        Invalidate();
-                    });
-            }
-
-            DrawSidebarNavItem(g, new Rectangle(railRect.Left + 8, railRect.Bottom - 40, railW - 16, 28),
-                "\u2190 Dashboard", palette.Secondary, false, () =>
-                {
-                    _settingsOpen = false;
-                    _settingsScroll = 0;
-                    _themeDropdownOpen = false;
-                    Invalidate();
-                });
-
-            bodyRect = new Rectangle(railRect.Right + 14, area.Top, area.Width - railW - 14, area.Height);
-        }
+        var bodyRect = new Rectangle(area.Left, area.Top + tabHeight + (int)Px(8),
+            area.Width, Math.Max(1, area.Height - tabHeight - (int)Px(8)));
 
         DrawCardSurface(g, bodyRect, palette.CardBg, Color.FromArgb(28, 34, 46));
         _settingsBodyRect = bodyRect;
@@ -3028,7 +2996,7 @@ public sealed class DashboardForm : Form
 
     private int DrawWidgetsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
-        DrawSectionTitle(g, x, y, "CUSTOMIZE DASHBOARD", palette.Primary);
+        DrawSectionTitle(g, x, y, "DASHBOARD CARDS", palette.Primary);
         int rowStep = (int)Px(48);
         y += (int)Px(32);
 
@@ -3069,7 +3037,7 @@ public sealed class DashboardForm : Form
         DrawToggleListRow(g, x, y, w, "Mini-Bar Dock Mode", "Morphs window into a sleek 56px horizontal top/bottom telemetry bar", _settings.MiniBarDockMode, palette.Secondary, ToggleMiniBarDockMode);
         y += rowStep;
 
-        DrawToggleListRow(g, x, y, w, "Multi-App Audio & Media Deck", "Universal track title (Spotify/YT Music/Apple/VLC) + Game/Discord/Web/Mic mixer", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
+        DrawToggleListRow(g, x, y, w, "Show Music & Audio", "Universal track title (Spotify/YT Music/Apple/VLC) + Game/Discord/Web/Mic mixer", _settings.WidgetSpotifyEnabled, Color.FromArgb(255, 0x1D, 0xB9, 0x54), () =>
         {
             _settings.WidgetSpotifyEnabled = !_settings.WidgetSpotifyEnabled;
             ApplyThemeChange();
