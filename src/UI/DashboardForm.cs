@@ -56,6 +56,7 @@ public sealed class DashboardForm : Form
     private Point _mousePos = new(-1, -1);
     private readonly ToolTip _settingTip = new() { AutoPopDelay = 10000, InitialDelay = 650, ReshowDelay = 150 };
     private readonly List<(Rectangle Bounds, string Text)> _settingTips = [];
+    private string _currentSettingDescription = string.Empty;
     private string _lastSettingTip = string.Empty;
     private float _uiScale = 1f;
 
@@ -679,6 +680,7 @@ public sealed class DashboardForm : Form
     {
         _clickTargets.Clear();
         _settingTips.Clear();
+        _currentSettingDescription = string.Empty;
         _cardSlotRects.Clear();
         _spotifyVolTrackRect = Rectangle.Empty;
         _sysVolRect = Rectangle.Empty;
@@ -3851,7 +3853,10 @@ public sealed class DashboardForm : Form
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         int safeW = Math.Max(1, w);
         if (!string.IsNullOrWhiteSpace(subtitle))
-            _settingTips.Add((new Rectangle(x, y, safeW, Math.Max(1, (int)Px(38))), title + "\n" + subtitle));
+        {
+            _currentSettingDescription = title + "\n" + subtitle;
+            _settingTips.Add((new Rectangle(x, y, safeW, Math.Max(1, (int)Px(38))), _currentSettingDescription));
+        }
         ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, safeW, Px(19)), sf);
         ResponsiveText.Draw(g, subtitle, sFont, sBrush, new RectangleF(x, y + Px(19), safeW, Px(17)), sf);
     }
@@ -3861,6 +3866,7 @@ public sealed class DashboardForm : Form
         int rowH = (int)Px(42);
         var rowRect = new Rectangle(x, y, w, rowH);
         _clickTargets.Add(new ClickTarget(rowRect, onToggle));
+        _settingTips.Add((rowRect, title + "\n" + subtitle));
         if (rowRect.Contains(_mousePos))
         {
             using var hover = new SolidBrush(GlassSurface(12, 8));
@@ -3901,6 +3907,7 @@ public sealed class DashboardForm : Form
 
     private void DrawMiniSwitch(Graphics g, Rectangle rect, string label, bool isOn, Color accent, Action onToggle)
     {
+        if (_settingsOpen) _settingTips.Add((rect, label + (string.IsNullOrEmpty(_currentSettingDescription) ? string.Empty : "\n" + _currentSettingDescription)));
         _clickTargets.Add(new ClickTarget(rect, onToggle));
         bool hovered = rect.Contains(_mousePos);
 
@@ -3928,6 +3935,7 @@ public sealed class DashboardForm : Form
             var r = new Rectangle((int)Math.Round(rect.Left + i * tabW), rect.Top, (int)Math.Round(tabW), rect.Height);
             int idx = i;
             _clickTargets.Add(new ClickTarget(r, () => onSelect(idx)));
+            if (_settingsOpen) _settingTips.Add((r, labels[i] + (string.IsNullOrEmpty(_currentSettingDescription) ? string.Empty : "\n" + _currentSettingDescription)));
 
             bool sel = i == selectedIndex;
             bool hov = r.Contains(_mousePos);
@@ -3951,6 +3959,7 @@ public sealed class DashboardForm : Form
 
     private void DrawColorOrbRow(Graphics g, Rectangle rect, string label, Color swatch, Action<Color> onPicked)
     {
+        if (_settingsOpen) _settingTips.Add((rect, label + "\nChoose a color."));
         _clickTargets.Add(new ClickTarget(rect, () =>
         {
             using var dlg = new ColorDialog { Color = swatch, FullOpen = true };
