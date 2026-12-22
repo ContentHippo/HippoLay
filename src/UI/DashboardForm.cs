@@ -2519,8 +2519,8 @@ public sealed class DashboardForm : Form
     {
         bool portrait = area.Width < Math.Max(580, Px(510));
         string[] navItems = portrait
-            ? ["Theme", "Dash", "HUD", "Perf", "Updates"]
-            : ["Appearance & Audio", "Dashboard Layout", "In-Game HUD", "Gaming & Performance", "Updates"];
+            ? ["Theme", "Dash", "HUD", "Games", "Updates", "PC"]
+            : ["Appearance & Audio", "Dashboard Layout", "In-Game HUD", "Gaming & Performance", "Updates", "PC Activity"];
 
         Rectangle bodyRect;
         if (portrait)
@@ -2586,6 +2586,7 @@ public sealed class DashboardForm : Form
             2 => DrawIngameSection(g, x, y, w, bodyRect.Bottom, palette),
             3 => DrawIntegrationsSection(g, x, y, w, palette),
             4 => DrawPerformanceSection(g, x, y, w, palette),
+            5 => DrawPcActivitySection(g, x, y, w, palette),
             _ => y
         };
 
@@ -2604,6 +2605,75 @@ public sealed class DashboardForm : Form
             using var sbPath = CreateRoundedRect(new RectangleF(bodyRect.Right - 9, thumbY, 4, thumbH), 2f);
             g.FillPath(sbBg, sbPath);
         }
+    }
+
+    private string[] _processRows = ["Select Refresh to sample running processes."];
+    private bool _processSampling;
+
+    private async void RefreshPcActivity()
+    {
+        if (_processSampling) return;
+        _processSampling = true;
+        _processRows = ["Sampling CPU activity for two seconds..."];
+        Invalidate();
+        try
+        {
+            _processRows = await Task.Run(async () =>
+            {
+                static Dictionary<int, (string Name, TimeSpan Cpu, long Memory)> Sample()
+                {
+                    var result = new Dictionary<int, (string, TimeSpan, long)>();
+                    foreach (var process in System.Diagnostics.Process.GetProcesses())
+                    {
+                        using (process)
+                        {
+                            try { result[process.Id] = (process.ProcessName, process.TotalProcessorTime, process.WorkingSet64); }
+                            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+                        }
+                    }
+                    return result;
+                }
+                var before = Sample();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                await Task.Delay(2000);
+                var after = Sample();
+                double elapsed = Math.Max(.001, timer.Elapsed.TotalSeconds);
+                var entries = after.Select(pair =>
+                {
+                    double cpu = before.TryGetValue(pair.Key, out var old) && old.Name == pair.Value.Name
+                        ? Math.Clamp((pair.Value.Cpu - old.Cpu).TotalSeconds / elapsed / Environment.ProcessorCount * 100, 0, 100) : 0;
+                    return (pair.Value.Name, Cpu: cpu, Memory: pair.Value.Memory);
+                }).ToArray();
+                string[] cpuRows = entries.OrderByDescending(p => p.Cpu).Take(5)
+                    .Select(p => $"{p.Name}  •  {p.Cpu:0.0}% CPU  •  {p.Memory / 1048576d:0} MB RAM").ToArray();
+                string[] memoryRows = entries.OrderByDescending(p => p.Memory).Take(5)
+                    .Select(p => $"{p.Name}  •  {p.Memory / 1048576d:0} MB RAM  •  {p.Cpu:0.0}% CPU").ToArray();
+                return new[] { "Highest CPU usage" }.Concat(cpuRows).Concat(new[] { "Highest memory usage" }).Concat(memoryRows).ToArray();
+            });
+        }
+        catch (Exception ex) { _processRows = ["Could not sample processes: " + ex.Message]; }
+        finally { _processSampling = false; if (!IsDisposed) Invalidate(); }
+    }
+
+    private int DrawPcActivitySection(Graphics g, int x, int y, int w, DashboardPalette palette)
+    {
+        DrawSectionTitle(g, x, y, "PC ACTIVITY", palette.Primary);
+        y += (int)Px(32);
+        DrawSettingRowHeader(g, x, y, Math.Max(1, w - (int)Px(160)),
+            "What is using resources?", "Samples CPU over two seconds and shows current process memory.");
+        DrawActionLink(g, new Rectangle(x + w - (int)Px(145), y, (int)Px(145), (int)Px(30)),
+            _processSampling ? "Sampling..." : "Refresh", palette.Primary, false, RefreshPcActivity);
+        y += (int)Px(50);
+        foreach (string row in _processRows)
+        {
+            using var font = new Font("Segoe UI", Px(12.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+            using var brush = new SolidBrush(TextMainColor);
+            ResponsiveText.Draw(g, row, font, brush, new RectangleF(x, y, w, Px(22)));
+            y += (int)Px(26);
+        }
+        DrawSettingRowHeader(g, x, y + (int)Px(8), w, "Reading these numbers",
+            "High usage can be normal while gaming. CPU is a share of total processor capacity.");
+        return y + (int)Px(56);
     }
 
     private int DrawIntegrationsSection(Graphics g, int x, int y, int w, DashboardPalette palette)
@@ -3859,7 +3929,23 @@ public sealed class DashboardForm : Form
             _currentSettingDescription = title + "\n" + subtitle;
             _settingTips.Add((new Rectangle(x, y, safeW, Math.Max(1, (int)Px(38))), _currentSettingDescription));
         }
-        ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, safeW, Px(19)), sf);
+        float titleWidth = safeW;
+        if (!string.IsNullOrWhiteSpace(subtitle) && safeW > Px(40))
+        {
+            float iconSize = Px(14);
+            titleWidth = safeW - iconSize - Px(6);
+            float measured = g.MeasureString(title, tFont, int.MaxValue, StringFormat.GenericTypographic).Width;
+            float iconX = x + Math.Min(measured + Px(5), titleWidth + Px(3));
+            var iconRect = new RectangleF(iconX, y + Px(2), iconSize, iconSize);
+            using var iconPen = new Pen(TextMutedColor, Math.Max(1f, Px(1)));
+            using var iconBrush = new SolidBrush(TextMutedColor);
+            using var iconFont = new Font("Segoe UI", Px(9), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var iconFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawEllipse(iconPen, iconRect);
+            g.DrawString("i", iconFont, iconBrush, iconRect, iconFormat);
+            _settingTips.Add((Rectangle.Ceiling(iconRect), _currentSettingDescription));
+        }
+        ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, titleWidth, Px(19)), sf);
         ResponsiveText.Draw(g, subtitle, sFont, sBrush, new RectangleF(x, y + Px(19), safeW, Px(17)), sf);
     }
 
