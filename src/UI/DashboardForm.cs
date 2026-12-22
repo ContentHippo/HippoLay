@@ -603,6 +603,24 @@ public sealed class DashboardForm : Form
             return;
         }
 
+        // Keyboard navigation makes long settings pages easier to use.
+        if (_settingsOpen && !_themeDropdownOpen && _settingsMaxScroll > 0 &&
+            e.Modifiers == Keys.None && e.KeyCode is Keys.PageDown or Keys.PageUp or Keys.Home or Keys.End)
+        {
+            int page = Math.Max(40, _settingsBodyRect.Height - (int)Px(60));
+            _settingsScroll = e.KeyCode switch
+            {
+                Keys.Home => 0,
+                Keys.End => _settingsMaxScroll,
+                Keys.PageDown => Math.Min(_settingsMaxScroll, _settingsScroll + page),
+                _ => Math.Max(0, _settingsScroll - page)
+            };
+            Invalidate();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return;
+        }
+
         if (e.KeyCode == Keys.Escape)
         {
             if (_themeDropdownOpen) _themeDropdownOpen = false;
