@@ -441,8 +441,6 @@ public sealed class DashboardForm : Form
         }
 
         _mousePos = e.Location;
-        string tip = _settingsOpen ? _settingTips.LastOrDefault(t => t.Bounds.Contains(e.Location)).Text ?? string.Empty : string.Empty;
-        if (tip != _lastSettingTip) { _lastSettingTip = tip; _settingTip.SetToolTip(this, tip); }
 
         for (int i = _clickTargets.Count - 1; i >= 0; i--)
         {
@@ -479,6 +477,8 @@ public sealed class DashboardForm : Form
     {
         base.OnMouseMove(e);
         _mousePos = e.Location;
+        string tip = _settingsOpen ? _settingTips.LastOrDefault(t => t.Bounds.Contains(e.Location)).Text ?? string.Empty : string.Empty;
+        if (tip != _lastSettingTip) { _lastSettingTip = tip; _settingTip.SetToolTip(this, tip); }
 
         if (_dragCardId >= 0 && e.Button == MouseButtons.Left)
         {
@@ -2849,6 +2849,7 @@ public sealed class DashboardForm : Form
 
     private void DrawSidebarNavItem(Graphics g, Rectangle rect, string label, Color accent, bool active, Action onClick)
     {
+        _settingTips.Add((rect, "Open " + label + " settings"));
         _clickTargets.Add(new ClickTarget(rect, onClick));
         bool hovered = rect.Contains(_mousePos);
 
@@ -3589,6 +3590,7 @@ public sealed class DashboardForm : Form
     // =========================================================================
     private void DrawActionLink(Graphics g, Rectangle rect, string label, Color accent, bool active, Action onClick, bool isDanger = false)
     {
+        if (_settingsOpen) _settingTips.Add((rect, label + (string.IsNullOrEmpty(_currentSettingDescription) ? string.Empty : "\n" + _currentSettingDescription)));
         _clickTargets.Add(new ClickTarget(rect, onClick));
         bool hovered = rect.Contains(_mousePos);
 
