@@ -93,6 +93,29 @@ internal sealed class HudDesignerForm : Form
         RefreshList();
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (_canvas.Focused && Selected is HudWidget widget)
+        {
+            Keys key = keyData & Keys.KeyCode;
+            int dx = key == Keys.Left ? -1 : key == Keys.Right ? 1 : 0;
+            int dy = key == Keys.Up ? -1 : key == Keys.Down ? 1 : 0;
+            if (dx != 0 || dy != 0)
+            {
+                var screens = Screen.AllScreens;
+                var bounds = HudPlacementGeometry.GetViewport(
+                    screens[Math.Clamp(_screens.SelectedIndex, 0, screens.Length - 1)].Bounds,
+                    _settings.CenterHudOnUltrawide);
+                int step = (keyData & Keys.Shift) != 0 ? 10 : 1;
+                widget.X = Math.Clamp(widget.X + dx * step / (float)Math.Max(1, bounds.Width), 0, 1);
+                widget.Y = Math.Clamp(widget.Y + dy * step / (float)Math.Max(1, bounds.Height), 0, 1);
+                _canvas.Invalidate();
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private HudWidget? Selected => _list.SelectedIndex >= 0 && _list.SelectedIndex < _widgets.Count ? _widgets[_list.SelectedIndex] : null;
     private void RefreshList()
     {
@@ -150,7 +173,9 @@ internal sealed class HudDesignerForm : Form
         {
             base.OnPaint(e);
             var screens = Screen.AllScreens;
-            var screen = screens[Math.Clamp(_owner._screens.SelectedIndex, 0, screens.Length - 1)].Bounds;
+            var screen = HudPlacementGeometry.GetViewport(
+                screens[Math.Clamp(_owner._screens.SelectedIndex, 0, screens.Length - 1)].Bounds,
+                _owner._settings.CenterHudOnUltrawide);
             float ratio = Math.Min(Math.Max(1, Width - 24) / (float)screen.Width, Math.Max(1, Height - 40) / (float)screen.Height);
             _area = new Rectangle((Width - (int)(screen.Width * ratio)) / 2, (Height - (int)(screen.Height * ratio)) / 2, (int)(screen.Width * ratio), (int)(screen.Height * ratio));
             using var bg = new SolidBrush(Color.FromArgb(28, 39, 52));
@@ -181,12 +206,13 @@ internal sealed class HudDesignerForm : Form
             using var guide = new Pen(Color.Orange);
             if (_owner._guideX is Rectangle gx) e.Graphics.DrawLine(guide, gx.X, _area.Top, gx.X, _area.Bottom);
             if (_owner._guideY is Rectangle gy) e.Graphics.DrawLine(guide, _area.Left, gy.Y, _area.Right, gy.Y);
-            TextRenderer.DrawText(e.Graphics, "Drag widgets to position them", Font, new Rectangle(0, _area.Bottom + 3, Width, 22), Color.Silver, TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(e.Graphics, "Drag to move  |  Arrows 1px  |  Shift + arrows 10px", Font, new Rectangle(0, _area.Bottom + 3, Width, 22), Color.Silver, TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            Focus();
             var hit = _owner._widgets.AsEnumerable().Reverse().FirstOrDefault(w => w.Visible && _boxes.TryGetValue(w, out var r) && r.Contains(e.Location));
             if (hit == null) return;
             _owner._list.SelectedIndex = _owner._widgets.IndexOf(hit);
@@ -222,4 +248,3 @@ internal sealed class HudDesignerForm : Form
         protected override void OnResize(EventArgs e) { base.OnResize(e); Invalidate(); }
     }
 }
-
