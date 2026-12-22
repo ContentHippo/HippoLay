@@ -1,0 +1,10 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Hippolay-Setup-${version}.exe" product-name="HippoLay" product-version="${version}">
+      <authenticode-sign description="HippoLay Setup" description-url="https://github.com/ContentHippo/HippoLay" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

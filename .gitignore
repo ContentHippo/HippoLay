@@ -3,6 +3,7 @@ bin/
 obj/
 publish/
 dist/
+signing-work/
 *.user
 *.suo
 .vs/

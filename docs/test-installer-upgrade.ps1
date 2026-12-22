@@ -1,6 +1,7 @@
 param(
     [string]$PreviousVersion = '2.14.0',
-    [string]$ExpectedVersion = '2.15.0'
+    [string]$ExpectedVersion = '2.15.0',
+    [string]$ExpectedPublisherSubject = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -33,3 +34,8 @@ $expectedHash = (Get-FileHash -LiteralPath (Join-Path $root 'publish\win-x64\Hip
 $actualHash = (Get-FileHash -LiteralPath $exe).Hash
 if ($expectedHash -ne $actualHash) { throw 'Installed executable differs from the build artifact.' }
 'PASS installer upgrade and executable integrity'
+if ($ExpectedPublisherSubject) {
+    $uninstall = @(Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File)
+    if ($uninstall.Count -ne 1) { throw 'Expected one installed uninstaller.' }
+    ./docs/assert-code-signature.ps1 -Paths @($newSetup, $exe, $uninstall[0].FullName) -PublisherSubject $ExpectedPublisherSubject
+}
