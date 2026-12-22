@@ -443,6 +443,13 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.19.0", "2026-12-22",
+        [
+            "Welcome: a skippable first-run guide helps you get started.",
+            "Dashboard: added PC Activity, info icons and refreshed styling.",
+            "Overlay: game detection excludes WhatsApp and other messaging apps.",
+            "Updates: cleaner release history and installer welcome."
+        ]),
         new PatchNoteEntry("v2.18.1", "2026-12-22",
         [
             "Settings: hover explanations and a cleaner layout.",
