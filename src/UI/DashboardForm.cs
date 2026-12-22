@@ -1108,17 +1108,13 @@ public sealed class DashboardForm : Form
             (gr, r, col) => DrawSlidersIcon(gr, r, col),
             () => { _settingsOpen = true; if (_settingsSection == 2) _settingsSection = 0; _themeDropdownOpen = false; Invalidate(); });
 
-        // Bottom Kill / Exit button
-        var killRect = new Rectangle(bx, rail.Bottom - 56, bw, 46);
-        DrawRailIconButton(g, killRect, "Kill", Color.FromArgb(255, 235, 82, 92), false,
-            (gr, r, col) => DrawPowerIcon(gr, r, col),
-            () => ExitRequested?.Invoke(), isDanger: true);
+
     }
 
     private void DrawPortraitNavDock(Graphics g, Rectangle dock, DashboardPalette palette)
     {
         DrawCardSurface(g, dock, palette.CardBg, Color.FromArgb(28, 34, 46));
-        string[] labels = ["Dashboard", "HUD", "Settings", "Kill"];
+        string[] labels = ["Dashboard", "HUD", "Settings"];
         float w = dock.Width / (float)labels.Length;
         for (int i = 0; i < labels.Length; i++)
         {
@@ -1132,13 +1128,12 @@ public sealed class DashboardForm : Form
             };
 
             int idx = i;
-            DrawActionLink(g, r, labels[i], i == 3 ? Color.FromArgb(255, 235, 82, 92) : palette.Primary, active, () =>
+            DrawActionLink(g, r, labels[i], palette.Primary, active, () =>
             {
                 if (idx == 0) { _settingsOpen = false; _settings.DashboardView = DashboardViewMode.Bento; ApplyThemeChange(); }
                 else if (idx == 1) { _settingsOpen = true; _settingsSection = 2; Invalidate(); }
                 else if (idx == 2) { _settingsOpen = true; if (_settingsSection == 2) _settingsSection = 0; Invalidate(); }
-                else ExitRequested?.Invoke();
-            }, isDanger: i == 3);
+            });
         }
     }
 
@@ -2653,112 +2648,116 @@ public sealed class DashboardForm : Form
         });
         y += rowStep;
 
-        DrawSectionTitle(g, x, y + 6, "CROSSHAIR EDITOR PRO", Color.FromArgb(_settings.CrosshairColorArgb));
+        DrawSectionTitle(g, x, y + 6, "HIPPHAIR", Color.FromArgb(_settings.CrosshairColorArgb));
         y += (int)Px(32);
 
-        DrawToggleListRow(g, x, y, w, "Custom Center Crosshair", "Anti-cheat safe click-through reticle over games", _settings.CrosshairEnabled, Color.FromArgb(_settings.CrosshairColorArgb), () =>
+        DrawToggleListRow(g, x, y, w, "Enable HippHair", "Show the custom center crosshair", _settings.CrosshairEnabled, Color.FromArgb(_settings.CrosshairColorArgb), () =>
         {
             _settings.CrosshairEnabled = !_settings.CrosshairEnabled;
             ApplyThemeChange();
         });
         y += rowStep;
 
-        int stW = (int)Px(220);
-        int szW = (int)Px(74);
-        int colW = (int)Px(84);
-        int totalChW = stW + szW + colW + 14;
-        bool chStack = w < totalChW + 150;
-        DrawSettingRowHeader(g, x, y, chStack ? w : w - totalChW - 14, "Style, Length & Color", "Dot, Cross, Ring, Chevron, or Pro T-Shape");
-        int chCtrlY = chStack ? y + (int)Px(34) : y + 2;
-        int chRight = chStack ? x + Math.Min(w, totalChW) : x + w;
-        DrawUnderlineTabs(g, new Rectangle(chRight - totalChW, chCtrlY, stW, 24), Color.FromArgb(_settings.CrosshairColorArgb),
-            ["Dot", "Cross", "Ring", "^", "T"], (int)_settings.CrosshairStyle, idx =>
+        if (_settings.CrosshairEnabled)
+        {
+            int stW = (int)Px(220);
+            int szW = (int)Px(74);
+            int colW = (int)Px(84);
+            int totalChW = stW + szW + colW + 14;
+            bool chStack = w < totalChW + 150;
+            DrawSettingRowHeader(g, x, y, chStack ? w : w - totalChW - 14, "Style, Length & Color", "Dot, Cross, Ring, Chevron, or Pro T-Shape");
+            int chCtrlY = chStack ? y + (int)Px(34) : y + 2;
+            int chRight = chStack ? x + Math.Min(w, totalChW) : x + w;
+            DrawUnderlineTabs(g, new Rectangle(chRight - totalChW, chCtrlY, stW, 24), Color.FromArgb(_settings.CrosshairColorArgb),
+                ["Dot", "Cross", "Ring", "^", "T"], (int)_settings.CrosshairStyle, idx =>
+                {
+                    _settings.CrosshairStyle = (CrosshairStyle)idx;
+                    ApplyThemeChange();
+                });
+            int chSzIdx = _settings.CrosshairSizePx <= 8 ? 0 : (_settings.CrosshairSizePx <= 14 ? 1 : 2);
+            DrawUnderlineTabs(g, new Rectangle(chRight - colW - szW - 6, chCtrlY, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
             {
-                _settings.CrosshairStyle = (CrosshairStyle)idx;
+                _settings.CrosshairSizePx = idx switch { 0 => 7, 1 => 12, _ => 18 };
                 ApplyThemeChange();
             });
-        int chSzIdx = _settings.CrosshairSizePx <= 8 ? 0 : (_settings.CrosshairSizePx <= 14 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(chRight - colW - szW - 6, chCtrlY, szW, 24), palette.Primary, ["S", "M", "L"], chSzIdx, idx =>
-        {
-            _settings.CrosshairSizePx = idx switch { 0 => 7, 1 => 12, _ => 18 };
-            ApplyThemeChange();
-        });
-        DrawColorOrbRow(g, new Rectangle(chRight - colW, chCtrlY, colW, 28), "Color", Color.FromArgb(_settings.CrosshairColorArgb), c =>
-        {
-            _settings.CrosshairColorArgb = c.ToArgb();
-            ApplyThemeChange();
-        });
-        y += chStack ? (int)Px(68) : rowStep;
-
-        int gapW = (int)Px(116);
-        int thkW = (int)Px(112);
-        int optW = (int)Px(134);
-        int totProW = gapW + thkW + optW + 14;
-        bool proStack = w < totProW + 150;
-        DrawSettingRowHeader(g, x, y, proStack ? w : w - totProW - 14, "Gap, Thickness, Dot & Outline", "Fine-tune center spacing, stroke, dot, and border");
-        int proCtrlY = proStack ? y + (int)Px(34) : y + 2;
-        int proRight = proStack ? x + Math.Min(w, totProW) : x + w;
-        int gapIdx = _settings.CrosshairGapPx <= 1 ? 0 : (_settings.CrosshairGapPx <= 4 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(proRight - totProW, proCtrlY, gapW, 24), palette.Primary, ["G:0", "G:3", "G:6"], gapIdx, idx =>
-        {
-            _settings.CrosshairGapPx = idx switch { 0 => 0, 1 => 3, _ => 6 };
-            ApplyThemeChange();
-        });
-        int thkIdx = _settings.CrosshairThicknessPx <= 1 ? 0 : (_settings.CrosshairThicknessPx == 2 ? 1 : 2);
-        DrawUnderlineTabs(g, new Rectangle(proRight - optW - thkW - 6, proCtrlY, thkW, 24), palette.Secondary, ["1px", "2px", "3px"], thkIdx, idx =>
-        {
-            _settings.CrosshairThicknessPx = idx + 1;
-            ApplyThemeChange();
-        });
-        DrawMiniSwitchGroup(g, proRight, proCtrlY,
-        [
-            ("Dot", _settings.CrosshairCenterDot, palette.Primary, () => { _settings.CrosshairCenterDot = !_settings.CrosshairCenterDot; ApplyThemeChange(); }),
-            ("Border", _settings.CrosshairOutline, palette.Secondary, () => { _settings.CrosshairOutline = !_settings.CrosshairOutline; ApplyThemeChange(); })
-        ]);
-        y += proStack ? (int)Px(68) : rowStep;
-
-        // Live Crosshair Preview Box + Copy/Import Share Code
-        var pvBox = new Rectangle(x, y, 52, 42);
-        DrawCardSurface(g, pvBox, Color.FromArgb(255, 10, 14, 22), Color.FromArgb(80, palette.Primary));
-        CrosshairForm.DrawCrosshairGraphic(g, pvBox, _settings);
-
-        bool codeFlash = Environment.TickCount64 < _crosshairCodeFlashUntilMs;
-        string codeSub = codeFlash ? _crosshairFlashText : Services.CrosshairCodeHelper.ExportCode(_settings);
-        DrawSettingRowHeader(g, x + 64, y + 2, Math.Max(100, w - 264), "Crosshair Share Code", codeSub);
-        DrawActionLink(g, new Rectangle(x + w - 188, y + 7, 90, 26), "Copy Code", palette.Primary, false, () =>
-        {
-            try
+            DrawColorOrbRow(g, new Rectangle(chRight - colW, chCtrlY, colW, 28), "Color", Color.FromArgb(_settings.CrosshairColorArgb), c =>
             {
-                string code = Services.CrosshairCodeHelper.ExportCode(_settings);
-                Clipboard.SetText(code);
-                _crosshairFlashText = $"Copied: {code}";
-                _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2000;
-                Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
-                Invalidate();
-            }
-            catch { }
-        });
-        DrawActionLink(g, new Rectangle(x + w - 92, y + 7, 92, 26), "Import...", palette.Secondary, false, () =>
-        {
-            try
+                _settings.CrosshairColorArgb = c.ToArgb();
+                ApplyThemeChange();
+            });
+            y += chStack ? (int)Px(68) : rowStep;
+
+            int gapW = (int)Px(116);
+            int thkW = (int)Px(112);
+            int optW = (int)Px(134);
+            int totProW = gapW + thkW + optW + 14;
+            bool proStack = w < totProW + 150;
+            DrawSettingRowHeader(g, x, y, proStack ? w : w - totProW - 14, "Gap, Thickness, Dot & Outline", "Fine-tune center spacing, stroke, dot, and border");
+            int proCtrlY = proStack ? y + (int)Px(34) : y + 2;
+            int proRight = proStack ? x + Math.Min(w, totProW) : x + w;
+            int gapIdx = _settings.CrosshairGapPx <= 1 ? 0 : (_settings.CrosshairGapPx <= 4 ? 1 : 2);
+            DrawUnderlineTabs(g, new Rectangle(proRight - totProW, proCtrlY, gapW, 24), palette.Primary, ["G:0", "G:3", "G:6"], gapIdx, idx =>
             {
-                string clip = Clipboard.ContainsText() ? Clipboard.GetText() : string.Empty;
-                if (Services.CrosshairCodeHelper.TryImportCode(clip, _settings))
+                _settings.CrosshairGapPx = idx switch { 0 => 0, 1 => 3, _ => 6 };
+                ApplyThemeChange();
+            });
+            int thkIdx = _settings.CrosshairThicknessPx <= 1 ? 0 : (_settings.CrosshairThicknessPx == 2 ? 1 : 2);
+            DrawUnderlineTabs(g, new Rectangle(proRight - optW - thkW - 6, proCtrlY, thkW, 24), palette.Secondary, ["1px", "2px", "3px"], thkIdx, idx =>
+            {
+                _settings.CrosshairThicknessPx = idx + 1;
+                ApplyThemeChange();
+            });
+            DrawMiniSwitchGroup(g, proRight, proCtrlY,
+            [
+                ("Dot", _settings.CrosshairCenterDot, palette.Primary, () => { _settings.CrosshairCenterDot = !_settings.CrosshairCenterDot; ApplyThemeChange(); }),
+                ("Border", _settings.CrosshairOutline, palette.Secondary, () => { _settings.CrosshairOutline = !_settings.CrosshairOutline; ApplyThemeChange(); })
+            ]);
+            y += proStack ? (int)Px(68) : rowStep;
+
+            // Live Crosshair Preview Box + Copy/Import Share Code
+            var pvBox = new Rectangle(x, y, 52, 42);
+            DrawCardSurface(g, pvBox, Color.FromArgb(255, 10, 14, 22), Color.FromArgb(80, palette.Primary));
+            CrosshairForm.DrawCrosshairGraphic(g, pvBox, _settings);
+
+            bool codeFlash = Environment.TickCount64 < _crosshairCodeFlashUntilMs;
+            string codeSub = codeFlash ? _crosshairFlashText : Services.CrosshairCodeHelper.ExportCode(_settings);
+            DrawSettingRowHeader(g, x + 64, y + 2, Math.Max(100, w - 264), "Crosshair Share Code", codeSub);
+            DrawActionLink(g, new Rectangle(x + w - 188, y + 7, 90, 26), "Copy Code", palette.Primary, false, () =>
+            {
+                try
                 {
-                    _crosshairFlashText = "Imported from clipboard!";
-                    _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
-                    ApplyThemeChange();
-                }
-                else
-                {
-                    _crosshairFlashText = "Copy valid HLX-... code first";
-                    _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
+                    string code = Services.CrosshairCodeHelper.ExportCode(_settings);
+                    Clipboard.SetText(code);
+                    _crosshairFlashText = $"Copied: {code}";
+                    _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2000;
+                    Services.AudioCueService.PlayClick(_settings.AudioFeedbackEnabled);
                     Invalidate();
                 }
-            }
-            catch { }
-        });
-        y += (int)Px(54);
+                catch { }
+            });
+            DrawActionLink(g, new Rectangle(x + w - 92, y + 7, 92, 26), "Import...", palette.Secondary, false, () =>
+            {
+                try
+                {
+                    string clip = Clipboard.ContainsText() ? Clipboard.GetText() : string.Empty;
+                    if (Services.CrosshairCodeHelper.TryImportCode(clip, _settings))
+                    {
+                        _crosshairFlashText = "Imported from clipboard!";
+                        _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
+                        ApplyThemeChange();
+                    }
+                    else
+                    {
+                        _crosshairFlashText = "Copy valid HLX-... code first";
+                        _crosshairCodeFlashUntilMs = Environment.TickCount64 + 2200;
+                        Invalidate();
+                    }
+                }
+                catch { }
+            });
+            y += (int)Px(54);
+
+        }
 
         // Custom Hotkey Rebinder
         DrawSectionTitle(g, x, y + 4, "CUSTOM HOTKEY REBINDER", palette.Secondary);
