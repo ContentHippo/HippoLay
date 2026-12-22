@@ -2918,6 +2918,47 @@ public sealed class DashboardForm : Form
         ResponsiveText.Draw(g, label, font, txt, new RectangleF(rect.Left + Px(12), rect.Top, rect.Width - Px(20), rect.Height), sf);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool SystemParametersInfo(uint action, uint size, System.Text.StringBuilder value, uint flags);
+
+    private void MatchWallpaperColor()
+    {
+        try
+        {
+            var path = new System.Text.StringBuilder(32768);
+            if (!SystemParametersInfo(0x0073, (uint)path.Capacity, path, 0) || !File.Exists(path.ToString()))
+                throw new InvalidOperationException("Windows did not provide a readable wallpaper image.");
+            using var source = Image.FromFile(path.ToString());
+            using var sample = new Bitmap(48, 48);
+            using (Graphics graphics = Graphics.FromImage(sample))
+            {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.DrawImage(source, 0, 0, sample.Width, sample.Height);
+            }
+            var buckets = new Dictionary<int, (int Count, long R, long G, long B)>();
+            for (int yy = 0; yy < sample.Height; yy++)
+            for (int xx = 0; xx < sample.Width; xx++)
+            {
+                Color pixel = sample.GetPixel(xx, yy);
+                if (pixel.GetBrightness() < .16f || pixel.GetBrightness() > .9f || pixel.GetSaturation() < .2f) continue;
+                int key = (pixel.R / 32 << 6) | (pixel.G / 32 << 3) | pixel.B / 32;
+                buckets.TryGetValue(key, out var bucket);
+                buckets[key] = (bucket.Count + 1, bucket.R + pixel.R, bucket.G + pixel.G, bucket.B + pixel.B);
+            }
+            if (buckets.Count == 0) throw new InvalidOperationException("No suitable accent color was found in this wallpaper.");
+            var best = buckets.Values.OrderByDescending(v => v.Count).First();
+            var accent = Color.FromArgb((int)(best.R / best.Count), (int)(best.G / best.Count), (int)(best.B / best.Count));
+            _settings.CustomPrimaryArgb = accent.ToArgb();
+            _settings.DashboardTheme = DashboardThemePreset.Custom;
+            ApplyThemeChange();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            MessageBox.Show(this, "Could not read the Windows wallpaper. Wallpaper Engine and slideshows may not expose an image. " + ex.Message,
+                "Match wallpaper", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
     private int DrawAppearanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
     {
         DrawSectionTitle(g, x, y, "APPEARANCE & AUDIO", palette.Primary);
@@ -2930,6 +2971,12 @@ public sealed class DashboardForm : Form
             ApplyThemeChange();
         });
         y += (int)Px(46);
+
+        DrawSettingRowHeader(g, x, y, Math.Max(1, w - (int)Px(180)), "Wallpaper Color",
+            "Pick an accent from the current Windows wallpaper");
+        DrawActionLink(g, new Rectangle(x + w - (int)Px(170), y, (int)Px(170), (int)Px(30)),
+            "Match Wallpaper", palette.Primary, false, MatchWallpaperColor);
+        y += (int)Px(48);
 
         DrawSettingRowHeader(g, x, y, w, "Color Theme", "Applies to app, hardware icons, and taskbar logo");
         y += (int)Px(38);
