@@ -443,6 +443,12 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.19.1", "2026-12-22",
+        [
+            "Dashboard: show or hide Music, Active Target and Clock from the top of Dashboard settings.",
+            "Appearance: match the current Windows wallpaper accent.",
+            "Navigation: improved text scaling."
+        ]),
         new PatchNoteEntry("v2.19.0", "2026-12-22",
         [
             "Welcome: a skippable first-run guide helps you get started.",
