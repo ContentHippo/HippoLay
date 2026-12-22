@@ -52,6 +52,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     public TrayApplicationContext()
     {
         _settingsService = new SettingsService();
+        bool firstRun = !File.Exists(_settingsService.SettingsFilePath) && !File.Exists(_settingsService.SettingsFilePath + ".bak");
         _settings = _settingsService.Load();
 
         _hardwareMonitor = new HardwareMonitorService(_settings.SafeAntiCheatMode);
@@ -69,7 +70,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _overlayForm.MicMuteRequested += ToggleGlobalMicMute;
         _overlayForm.StopwatchToggleRequested += ToggleHudStopwatch;
 
-        _dashboardForm = new DashboardForm();
+        _dashboardForm = new DashboardForm { ShowWelcomeOnFirstRun = firstRun };
         _dashboardForm.VisibleChanged += (_, _) => SyncMenuChecks();
         _dashboardForm.SettingsChanged += SaveAndRefresh;
         _dashboardForm.PlaceHudRequested += OpenHudPlacementEditor;
