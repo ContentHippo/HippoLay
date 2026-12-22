@@ -1022,7 +1022,7 @@ public sealed class DashboardForm : Form
     // =========================================================================
     private void DrawTopWindowBar(Graphics g, Rectangle bounds, DashboardPalette palette)
     {
-        using var divider = new Pen(Color.FromArgb(90, palette.Primary), 1f);
+        using var divider = new Pen(GlassSurface(22, 24), 1f);
         g.DrawLine(divider, 14, (int)Px(46), bounds.Width - 14, (int)Px(46));
         float logoSz = Px(24);
         DrawHippoLogo(g, new RectangleF(18, 11, logoSz, logoSz), palette);
@@ -1179,7 +1179,7 @@ public sealed class DashboardForm : Form
 
         if (active || hovered)
         {
-            using var path = CreateRoundedRect(rect, 10f);
+            using var path = CreateRoundedRect(rect, Px(15));
             Color fill = isDanger
                 ? Color.FromArgb(40, 235, 68, 78)
                 : GlassSurface(active ? 32 : 16, active ? 22 : 10);
@@ -2130,7 +2130,7 @@ public sealed class DashboardForm : Form
         Color topCol = _settings.IsDayMode
             ? Color.FromArgb(cardBg.A, Math.Max(235, cardBg.R - (hovered ? 8 : 2)), Math.Max(238, cardBg.G - (hovered ? 6 : 1)), Math.Max(242, cardBg.B - (hovered ? 4 : 0)))
             : Color.FromArgb(cardBg.A, Math.Min(255, cardBg.R + (hovered ? 12 : 7)), Math.Min(255, cardBg.G + (hovered ? 14 : 8)), Math.Min(255, cardBg.B + (hovered ? 18 : 11)));
-        using var path = CreateChamferedRect(rect, 9f);
+        using var path = CreateRoundedRect(rect, Math.Min(Px(20), Math.Min(rect.Width, rect.Height) / 2f));
         using var bg = new LinearGradientBrush(rect, topCol, cardBg, LinearGradientMode.Vertical);
         using var border = new Pen(hovered ? Color.FromArgb(150, accent) : CardBorderColor, 1f);
         g.FillPath(bg, path);
@@ -3706,10 +3706,14 @@ public sealed class DashboardForm : Form
         int cx = r.Left + r.Width / 2;
         int cy = r.Top + r.Height / 2;
         using var b = new SolidBrush(c);
-        g.FillRectangle(b, cx - 7, cy - 6, 6, 6);
-        g.FillRectangle(b, cx + 1, cy - 6, 6, 3);
-        g.FillRectangle(b, cx + 1, cy - 1, 6, 7);
-        g.FillRectangle(b, cx - 7, cy + 2, 6, 4);
+        using var topLeft = CreateRoundedRect(new RectangleF(cx - 8, cy - 8, 7, 7), 2f);
+        using var topRight = CreateRoundedRect(new RectangleF(cx + 1, cy - 8, 7, 7), 2f);
+        using var bottomLeft = CreateRoundedRect(new RectangleF(cx - 8, cy + 1, 7, 7), 2f);
+        using var bottomRight = CreateRoundedRect(new RectangleF(cx + 1, cy + 1, 7, 7), 2f);
+        g.FillPath(b, topLeft);
+        g.FillPath(b, topRight);
+        g.FillPath(b, bottomLeft);
+        g.FillPath(b, bottomRight);
     }
 
     private static void DrawMinimalIcon(Graphics g, Rectangle r, Color c)
@@ -3727,7 +3731,8 @@ public sealed class DashboardForm : Form
         int cx = r.Left + r.Width / 2;
         int cy = r.Top + r.Height / 2;
         using var p = new Pen(c, 1.6f);
-        g.DrawRectangle(p, cx - 7, cy - 5, 14, 10);
+        using var outline = CreateRoundedRect(new RectangleF(cx - 8, cy - 6, 16, 12), 3f);
+        g.DrawPath(p, outline);
         g.DrawLine(p, cx - 3, cy, cx + 3, cy);
         g.DrawLine(p, cx, cy - 3, cx, cy + 3);
     }
@@ -3926,7 +3931,7 @@ public sealed class DashboardForm : Form
         if (rowRect.Contains(_mousePos))
         {
             using var hover = new SolidBrush(GlassSurface(12, 8));
-            using var hoverPath = CreateRoundedRect(rowRect, Px(6));
+            using var hoverPath = CreateRoundedRect(rowRect, Px(12));
             g.FillPath(hover, hoverPath);
         }
         int swW = (int)Px(36), swH = (int)Px(18), swX = x + w - swW, swY = y + (rowH - swH) / 2;
@@ -3997,15 +4002,9 @@ public sealed class DashboardForm : Form
             bool hov = r.Contains(_mousePos);
             if (sel || hov)
             {
-                using var path = CreateRoundedRect(r, 6f);
-                using var bg = new SolidBrush(GlassSurface(sel ? 28 : 14, sel ? 22 : 12));
+                using var path = CreateRoundedRect(r, Px(12));
+                using var bg = new SolidBrush(GlassSurface(sel ? 38 : 14, sel ? 26 : 12));
                 g.FillPath(bg, path);
-            }
-
-            if (sel)
-            {
-                using var barPen = new Pen(accent, 2f);
-                g.DrawLine(barPen, r.Left + 8, r.Bottom - 1, r.Right - 8, r.Bottom - 1);
             }
 
             using var txt = new SolidBrush(sel ? TextMainColor : TextMutedColor);
