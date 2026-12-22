@@ -51,7 +51,10 @@ jobs:
           path: ${{ runner.temp }}/hippolay-upgrade-smoke/*.log
           if-no-files-found: ignore
   prepare-release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_version != ''
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.release_version != '') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v2.16.0]')))
     needs: validate-windows
     runs-on: ubuntu-latest
     permissions:
@@ -66,7 +69,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_VERSION: ${{ inputs.release_version || '2.16.0' }}
         run: |
           $version = $env:RELEASE_VERSION
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
@@ -82,5 +85,7 @@ jobs:
           The Windows project, installer and automated upgrade smoke test passed. Real in-game screen capture and the live update handoff still require user verification.
           "@
           $notes | Set-Content release-notes.md
-          gh release create "v$version" $setup.FullName --target $env:GITHUB_SHA --title "HippoLay v$version" --notes-file release-notes.md --draft
+          $visibility = @()
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") { $visibility += "--draft" }
+          gh release create "v$version" $setup.FullName --target $env:GITHUB_SHA --title "HippoLay v$version" --notes-file release-notes.md @visibility
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
