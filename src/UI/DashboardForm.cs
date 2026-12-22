@@ -140,6 +140,19 @@ public sealed class DashboardForm : Form
         if (Visible) Invalidate();
     }
 
+    public bool ShowWelcomeOnFirstRun { get; set; }
+
+    private void ShowWelcomeGuide()
+    {
+        var result = MessageBox.Show(this,
+            "Welcome to HippoLay!\n\nWould you like a quick tour? You can skip it and explore on your own.",
+            "Welcome to HippoLay", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        if (result != DialogResult.Yes) return;
+        MessageBox.Show(this,
+            "Dashboard shows your PC and game performance.\n\nHUD lets you choose what appears over games and position it on screen.\n\nSettings lets you change dashboard cards, themes and game detection. PC Activity shows apps using CPU and memory.\n\nOpen the tray icon to show HippoLay again after closing its window.",
+            "HippoLay quick tour", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     public DashboardForm()
     {
         Text = "HippoLay";
@@ -166,12 +179,13 @@ public sealed class DashboardForm : Form
     {
         base.OnShown(e);
         string curVer = $"v{Services.UpdateService.CurrentVersion.Major}.{Services.UpdateService.CurrentVersion.Minor}.{Services.UpdateService.CurrentVersion.Build}";
-        if (!string.Equals(_settings.LastSeenVersion, curVer, StringComparison.OrdinalIgnoreCase))
-        {
-            _settings.LastSeenVersion = curVer;
-            SettingsChanged?.Invoke();
+        bool updated = !string.Equals(_settings.LastSeenVersion, curVer, StringComparison.OrdinalIgnoreCase);
+        _settings.LastSeenVersion = curVer;
+        if (updated) SettingsChanged?.Invoke();
+        if (ShowWelcomeOnFirstRun)
+            BeginInvoke(ShowWelcomeGuide);
+        else if (updated)
             BeginInvoke(() => ShowPatchNotesDialog(isPostUpdate: true));
-        }
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -4282,7 +4296,7 @@ public sealed class DashboardForm : Form
         };
 
         var sb = new System.Text.StringBuilder();
-        foreach (Services.PatchNoteEntry entry in Services.PatchNotesCatalog.Entries)
+        foreach (Services.PatchNoteEntry entry in isPostUpdate ? Services.PatchNotesCatalog.Entries.Take(1) : Services.PatchNotesCatalog.Entries)
         {
             sb.AppendLine($"{entry.Version}  ({entry.Date})");
             foreach (string note in entry.Notes)

@@ -443,6 +443,24 @@ public static class PatchNotesCatalog
 {
     public static IReadOnlyList<PatchNoteEntry> Entries { get; } =
     [
+        new PatchNoteEntry("v2.18.1", "2026-12-22",
+        [
+            "Settings: hover explanations and a cleaner layout.",
+            "Updates: removed duplicate download progress."
+        ]),
+        new PatchNoteEntry("v2.18.0", "2026-12-22",
+        [
+            "Settings: improved scaling and added keyboard navigation."
+        ]),
+        new PatchNoteEntry("v2.17.0", "2026-12-22",
+        [
+            "HippHair: settings are visible only when enabled.",
+            "HUD designer: use arrow keys for precise positioning."
+        ]),
+        new PatchNoteEntry("v2.16.0", "2026-12-22",
+        [
+            "HUD designer: move and resize individual widgets, snap alignment and share layouts."
+        ]),
         new PatchNoteEntry("v2.15.0", "2026-12-21",
         [
             "Place HUD on screen: capture a temporary image of any display, drag the actual HUD, enter exact X/Y coordinates, or nudge with arrow keys. Saved positions respect ultrawide safe areas and per-game profiles.",

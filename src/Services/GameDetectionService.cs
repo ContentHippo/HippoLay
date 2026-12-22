@@ -32,7 +32,7 @@ public sealed class GameDetectionService
         "systemsettings.exe", "taskmgr.exe", "code.exe", "devenv.exe", "windowsterminal.exe",
         "wt.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "notepad.exe",
         "notepad++.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe",
-        "teams.exe", "ms-teams.exe", "slack.exe", "zoom.exe", "hippolay.exe", "dwm.exe", "csrss.exe"
+        "teams.exe", "ms-teams.exe", "slack.exe", "zoom.exe", "whatsapp.exe", "whatsapp.root.exe", "telegram.exe", "signal.exe", "messenger.exe", "hippolay.exe", "dwm.exe", "csrss.exe"
     };
 
     private static readonly HashSet<string> ShellWindowClasses = new(StringComparer.OrdinalIgnoreCase)

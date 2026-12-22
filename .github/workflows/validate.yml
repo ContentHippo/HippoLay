@@ -13,6 +13,15 @@ on:
 permissions:
   contents: read
 jobs:
+  validate-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Linux telemetry
+        run: dotnet build HippoLay.csproj -f net8.0 -c Release -p:EnableWindowsTargeting=true
   validate-windows:
     runs-on: windows-latest
     timeout-minutes: 20
