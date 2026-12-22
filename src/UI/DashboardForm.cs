@@ -4337,6 +4337,22 @@ public sealed class DashboardForm : Form
         btnOk.Click += (_, _) => dlg.Close();
 
         dlg.Controls.AddRange(new Control[] { header, box, btnOk });
+        if (isPostUpdate)
+        {
+            var history = new Button
+            {
+                Text = "Previous releases",
+                Location = new Point(18, 342),
+                Width = 150,
+                Height = 30,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(33, 41, 54),
+                ForeColor = Color.White
+            };
+            history.FlatAppearance.BorderSize = 0;
+            history.Click += (_, _) => { dlg.Close(); BeginInvoke(() => ShowPatchNotesDialog(false)); };
+            dlg.Controls.Add(history);
+        }
         dlg.ShowDialog(this);
     }
 
