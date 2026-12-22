@@ -107,6 +107,7 @@ public sealed class DashboardForm : Form
     private Bitmap? _sprGamepad;
 
     public event Action? SettingsChanged;
+    public event Action? HudDesignerRequested;
     public event Action? PlaceHudRequested;
     public event Action? AddCustomGameRequested;
     public event Action? CheckForUpdatesRequested;
@@ -1179,7 +1180,7 @@ public sealed class DashboardForm : Form
         using var font = new Font("Segoe UI", Px(11.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(active || hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-        g.DrawString(label, font, txt, new RectangleF(rect.Left, rect.Bottom - Px(20), rect.Width, Px(16)), sf);
+        ResponsiveText.Draw(g, label, font, txt, new RectangleF(rect.Left + Px(2), rect.Bottom - Px(23), rect.Width - Px(4), Px(20)), sf);
     }
 
     private void ToggleMiniBarDockMode()
@@ -1922,9 +1923,10 @@ public sealed class DashboardForm : Form
 
     private void DrawMetricLoadBar(Graphics g, Rectangle rect, string label, float? rawPct, float smoothedPct, Color accent)
     {
-        int barX = rect.Left + 16;
-        int barW = rect.Width - 32;
-        int barY = rect.Bottom - 20;
+        int barX = rect.Left + (int)Px(16);
+        int barW = rect.Width - (int)Px(32);
+        int barY = rect.Bottom - (int)Px(18);
+        if (barW <= 0) return;
         string pctStr = rawPct.HasValue ? $"{Math.Round(rawPct.Value):0}%" : "0%";
 
         using var lFont = new Font("Segoe UI", Px(11.5f), FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1932,12 +1934,15 @@ public sealed class DashboardForm : Form
         using var accBrush = new SolidBrush(accent);
         using var rSf = new StringFormat { Alignment = StringAlignment.Far, FormatFlags = StringFormatFlags.NoWrap };
 
-        g.DrawString(label, lFont, muted, barX, barY - 19);
-        ResponsiveText.Draw(g, pctStr, lFont, accBrush, new RectangleF(barX, barY - 19, barW, 18), rSf);
+        float labelH = Px(19);
+        var labelBox = new RectangleF(barX, barY - labelH - Px(3), barW * .72f, labelH);
+        var valueBox = new RectangleF(labelBox.Right, labelBox.Y, barW - labelBox.Width, labelH);
+        ResponsiveText.Draw(g, label, lFont, muted, labelBox);
+        ResponsiveText.Draw(g, pctStr, lFont, accBrush, valueBox, rSf);
 
         // Segmented Cyber-LED Bar (Concept 1 & 2 Hybrid)
-        const int segCount = 24;
-        float segGap = 2.5f;
+        int segCount = Math.Clamp(barW / Math.Max(1, (int)Px(12)), 1, 24);
+        float segGap = Px(2.5f);
         float segW = (barW - segGap * (segCount - 1)) / segCount;
         int litCount = (int)Math.Round(segCount * Math.Clamp(smoothedPct / 100f, 0f, 1f));
         Color segTrackCol = _settings.IsDayMode ? Color.FromArgb(225, 232, 240) : Color.FromArgb(24, 31, 44);
@@ -2499,7 +2504,7 @@ public sealed class DashboardForm : Form
         bool portrait = area.Width < 580;
         string[] navItems = portrait
             ? ["Theme", "Dash", "HUD", "Perf", "Updates"]
-            : ["Theme", "Dashboard", "In-Game HUD", "Game & Perf", "Updates"];
+            : ["Appearance & Audio", "Dashboard Layout", "In-Game HUD", "Gaming & Performance", "Updates"];
 
         Rectangle bodyRect;
         if (portrait)
@@ -2515,7 +2520,7 @@ public sealed class DashboardForm : Form
         }
         else
         {
-            int railW = 152;
+            int railW = (int)Px(205);
             var railRect = new Rectangle(area.Left, area.Top, railW, area.Height);
             DrawCardSurface(g, railRect, palette.CardBg, Color.FromArgb(28, 34, 46));
 
@@ -2843,7 +2848,7 @@ public sealed class DashboardForm : Form
         using var font = new Font("Segoe UI", Px(12.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(active || hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-        g.DrawString(label, font, txt, new Rectangle(rect.Left + 12, rect.Top, rect.Width - 16, rect.Height), sf);
+        ResponsiveText.Draw(g, label, font, txt, new RectangleF(rect.Left + Px(12), rect.Top, rect.Width - Px(20), rect.Height), sf);
     }
 
     private int DrawAppearanceSection(Graphics g, int x, int y, int w, DashboardPalette palette)
@@ -2902,9 +2907,10 @@ public sealed class DashboardForm : Form
         });
         y += (int)Px(48);
 
-        DrawToggleListRow(g, x, y, w, "Audio Cues & UI Sound Effects", "Plays subtle chimes on game hook, screenshot capture, thermal alerts, and clicks", _settings.AudioFeedbackEnabled, palette.Secondary, () =>
+        DrawToggleListRow(g, x, y, w, "Sound Cues", "Enable or disable HippoLay clicks, alerts and notification sounds", _settings.AudioFeedbackEnabled, palette.Secondary, () =>
         {
             _settings.AudioFeedbackEnabled = !_settings.AudioFeedbackEnabled;
+            Services.AudioCueService.SetEnabled(_settings.AudioFeedbackEnabled);
             ApplyThemeChange();
         });
         y += (int)Px(48);
@@ -3072,6 +3078,10 @@ public sealed class DashboardForm : Form
             placeStack ? y + (int)Px(32) : y + 2, placeW, (int)Px(30)),
             "Place on screen", palette.Primary, true, () => PlaceHudRequested?.Invoke());
         y += placeStack ? stackStep + (int)Px(6) : rowStep;
+
+        DrawActionLink(g, new Rectangle(x, y + 2, Math.Min(w, (int)Px(220)), (int)Px(30)),
+            "Advanced HUD Designer", palette.Primary, true, () => HudDesignerRequested?.Invoke());
+        y += rowStep;
 
         int colorTabsW = (int)Px(240);
         bool colStack = w < colorTabsW + 170;

@@ -2,7 +2,7 @@
 ; Produces: dist\Hippolay-Setup-<version>.exe
 
 #define MyAppName "Hippolay"
-#define MyAppVersion "2.15.0"
+#define MyAppVersion "2.16.0"
 #define MyAppPublisher "HippoLay"
 #define MyAppExeName "Hippolay.exe"
 #define PublishDir "..\publish\win-x64"

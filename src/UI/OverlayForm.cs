@@ -187,7 +187,7 @@ public sealed class OverlayForm : Form
             return;
         }
 
-        if (!settings.Visible || string.IsNullOrWhiteSpace(text))
+        if (!settings.Visible || (string.IsNullOrWhiteSpace(text) && !(settings.AdvancedHudEnabled && settings.ShowOverlayFrameGraph && frameTimesMs.Length >= 4)))
         {
             if (Visible)
             {
@@ -209,12 +209,20 @@ public sealed class OverlayForm : Form
         Color textColor = settings.ResolveTextColor();
         string renderKey = $"{text}|{textColor.ToArgb()}|{settings.Corner}|{settings.UseCustomHudPosition}:{settings.HudOffsetX},{settings.HudOffsetY}|{settings.FontFamily}|{settings.FontSizePt}|{settings.MarginPx}|{settings.Opacity}|{settings.OverlayPillBackground}|{settings.OverlayTextOutline}|{drawGraph}:{frameTimesMs.Length}:{lastFt:0.0}|{screenBounds.Left},{screenBounds.Top},{screenBounds.Width}x{screenBounds.Height}|{workArea}";
 
+        if (settings.AdvancedHudEnabled)
+            renderKey += "|advanced|" + System.Text.Json.JsonSerializer.Serialize(settings.HudWidgets);
         if (!forceRedraw && renderKey == _lastRenderedKey && Visible)
         {
             return;
         }
 
         _lastRenderedKey = renderKey;
+
+        if (settings.AdvancedHudEnabled)
+        {
+            RenderAdvanced(text, textColor, settings, screenBounds, drawGraph ? frameTimesMs : default);
+            return;
+        }
 
         using Bitmap bmp = CreateTextBitmap(text, textColor, settings, _cachedDpiY, drawGraph ? frameTimesMs : default);
         Point targetPos = ResolvePosition(bmp.Size, settings, screenBounds, workArea);
@@ -247,7 +255,7 @@ public sealed class OverlayForm : Form
         OverlaySettings settings,
         float dpiY,
         ReadOnlySpan<float> frameTimesMs = default,
-        bool forceLeftAlign = false)
+        bool forceLeftAlign = false, float fontScale = 1f)
     {
         string[] lines = text.Split('\n');
         bool rightAlign = !forceLeftAlign && !settings.UseCustomHudPosition &&
@@ -263,7 +271,7 @@ public sealed class OverlayForm : Form
         const float padding = 6f;
         const float lineGap = 3f;
 
-        float emSizePx = settings.FontSizePt * dpiY / 72f;
+        float emSizePx = settings.FontSizePt * Math.Clamp(fontScale, .5f, 3f) * dpiY / 72f;
         float lineHeightPx = emSizePx * (family.GetLineSpacing(style) / (float)family.GetEmHeight(style));
 
         var lineWidths = new float[lines.Length];
@@ -380,6 +388,49 @@ public sealed class OverlayForm : Form
         }
 
         return bitmap;
+    }
+
+    private void RenderAdvanced(string text, Color color, OverlaySettings settings, Rectangle viewport, ReadOnlySpan<float> frameTimes)
+    {
+        var lines = text.Split('\n').Where(l => !string.IsNullOrWhiteSpace(l))
+            .GroupBy(l => l.Split(' ', 2)[0], StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var items = new List<(Bitmap Bitmap, Rectangle Bounds)>();
+        try
+        {
+            foreach (var widget in settings.HudWidgets ?? [])
+            {
+                if (!HudWidget.IsEnabled(widget.Id, settings) && widget.Id != "TMR") continue;
+                string key = widget.Id;
+                if (key == "GRAPH")
+                {
+                    if (frameTimes.Length < 4) continue;
+                    Color graphColor = widget.ColorArgb.HasValue ? Color.FromArgb(widget.ColorArgb.Value) : color;
+                    var graph = CreateTextBitmap("Frame time", graphColor, settings, _cachedDpiY, frameTimes, true, widget.Scale);
+                    items.Add((graph, new Rectangle(HudWidget.Position(widget, viewport.Size, graph.Size), graph.Size)));
+                    continue;
+                }
+                if (key == "GPU" && !lines.ContainsKey(key) && lines.ContainsKey("iGPU")) key = "iGPU";
+                if (!lines.TryGetValue(key, out string? line)) continue;
+                Color tint = widget.ColorArgb.HasValue ? Color.FromArgb(widget.ColorArgb.Value) : color;
+                var bitmap = CreateTextBitmap(line, tint, settings, _cachedDpiY, forceLeftAlign: true, fontScale: widget.Scale);
+                Point pos = HudWidget.Position(widget, viewport.Size, bitmap.Size);
+                items.Add((bitmap, new Rectangle(pos, bitmap.Size)));
+            }
+            if (items.Count == 0) { Hide(); _lastRenderedKey = string.Empty; return; }
+            Rectangle bounds = items.Select(i => i.Bounds).Aggregate(Rectangle.Union);
+            using var composite = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(composite))
+            {
+                g.Clear(Color.Transparent);
+                foreach (var item in items)
+                    g.DrawImageUnscaled(item.Bitmap, item.Bounds.X - bounds.X, item.Bounds.Y - bounds.Y);
+            }
+            if (!Visible) Show();
+            ApplyLayeredBitmap(composite, new Point(viewport.X + bounds.X, viewport.Y + bounds.Y), settings.Opacity);
+            EnsureTopMost();
+        }
+        finally { foreach (var item in items) item.Bitmap.Dispose(); }
     }
 
     private static FontFamily ResolveFontFamily(string requestedName)

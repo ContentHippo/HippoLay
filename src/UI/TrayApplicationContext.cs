@@ -73,6 +73,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _dashboardForm.VisibleChanged += (_, _) => SyncMenuChecks();
         _dashboardForm.SettingsChanged += SaveAndRefresh;
         _dashboardForm.PlaceHudRequested += OpenHudPlacementEditor;
+        _dashboardForm.HudDesignerRequested += OpenHudDesigner;
         _dashboardForm.AddCustomGameRequested += AddCustomGame;
         _dashboardForm.CheckForUpdatesRequested += () => _ = CheckForUpdatesAsync(interactive: true);
         _dashboardForm.CaptureScreenshotRequested += CaptureGameScreenshot;
@@ -394,7 +395,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         int? hudLow = _latestMetrics.OnePctLowFps;
-        string text = FormatMetrics(_latestMetrics, _settings, hudLow, _hudStopwatch.IsRunning, _hudStopwatch.Elapsed);
+        string text = FormatMetrics(_latestMetrics, _settings, hudLow, _hudStopwatch.IsRunning, _hudStopwatch.Elapsed, _settings.AdvancedHudEnabled);
         int ftCount = _settings.ShowOverlayFrameGraph && fpsTargetPid > 4
             ? _fpsMonitor.CopyRecentFrameTimes(fpsTargetPid, _hudFrameTimesBuf)
             : 0;
@@ -447,10 +448,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         OverlaySettings s,
         int? onePctLow = null,
         bool stopwatchRunning = false,
-        TimeSpan stopwatchElapsed = default)
+        TimeSpan stopwatchElapsed = default, bool forceMultiline = false)
     {
         var parts = new List<string>(9);
-        bool single = s.LayoutMode == OverlayLayoutMode.SingleLine;
+        bool single = !forceMultiline && s.LayoutMode == OverlayLayoutMode.SingleLine;
 
         if (s.ShowFps)
         {
@@ -748,6 +749,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         SyncMenuChecks();
     }
 
+    private void OpenHudDesigner()
+    {
+        if (_placingHud || _updateInProgress) return;
+        using var designer = new HudDesignerForm(_settings);
+        if (designer.ShowDialog(_dashboardForm) != DialogResult.OK) return;
+        _settings.HudWidgets = designer.Widgets;
+        _settings.AdvancedHudEnabled = designer.EnabledLayout;
+        if (designer.EnabledLayout)
+            foreach (var widget in designer.Widgets) HudWidget.ApplyVisibility(widget, _settings);
+        SaveAndRefresh();
+        UpdateMetricsAndRender(forceRedraw: true);
+    }
+
     private void OpenHudPlacementEditor()
     {
         if (_placingHud || _updateInProgress) return;
@@ -766,6 +780,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             using var editor = new HudPlacementEditorForm(_overlayForm, _settings, display, _dashboardForm.BuildIngamePreviewText());
             if (editor.ShowDialog() == DialogResult.OK)
             {
+                _settings.AdvancedHudEnabled = false;
                 _settings.UseCustomHudPosition = true;
                 _settings.HudOffsetX = editor.PositionOffset.X;
                 _settings.HudOffsetY = editor.PositionOffset.Y;
