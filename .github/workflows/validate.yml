@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $version = ([xml](Get-Content HippoLay.csproj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-          ./docs/test-installer-upgrade.ps1 -PreviousVersion '2.15.0' -ExpectedVersion $version
+          ./docs/test-installer-upgrade.ps1 -PreviousVersion '2.16.0' -ExpectedVersion $version
       - uses: actions/upload-artifact@v4
         with:
           name: HippoLay-Windows-preview
@@ -54,7 +54,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_dispatch' && inputs.release_version != '') ||
-      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v2.16.0]')))
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v2.17.0]')))
     needs: validate-windows
     runs-on: ubuntu-latest
     permissions:
@@ -64,25 +64,25 @@ jobs:
         with:
           name: HippoLay-Windows-preview
           path: release
-      - name: Create draft release from validated installer
+      - name: Create release from validated installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ inputs.release_version || '2.16.0' }}
+          RELEASE_VERSION: ${{ inputs.release_version || '2.17.0' }}
         run: |
           $version = $env:RELEASE_VERSION
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
           $setup = Get-Item "release/Hippolay-Setup-$version.exe" -ErrorAction Stop
           $notes = @"
           ## HippoLay v$version
-          - Added an advanced HUD designer with independently positioned, scaled and colored widgets.
-          - Added alignment guides, snapping, and JSON layout import and export.
-          - Existing placement and ultrawide options remain available.
+          - HippHair settings appear only when enabled, with preferences preserved.
+          - Removed the Kill button from dashboard navigation.
+          - Added arrow-key HUD positioning with Shift for 10-pixel steps.
 
-          **Upgrading from v2.13.0 or older:** fully exit HippoLay from the system tray, then run the installer manually once. Automatic updates in older versions can misidentify installer files. Subsequent releases will use the repaired updater.
+          Fully exit older HippoLay versions from the system tray before manually installing if the updater fails.
 
-          The Windows project, installer and automated upgrade smoke test passed. Real in-game screen capture and the live update handoff still require user verification.
+          Windows build and automated installer upgrade checks passed.
           "@
           $notes | Set-Content release-notes.md
           $visibility = @()
