@@ -54,6 +54,9 @@ public sealed class DashboardForm : Form
     private int _settingsMaxScroll;
     private Rectangle _settingsBodyRect;
     private Point _mousePos = new(-1, -1);
+    private readonly ToolTip _settingTip = new() { AutoPopDelay = 10000, InitialDelay = 650, ReshowDelay = 150 };
+    private readonly List<(Rectangle Bounds, string Text)> _settingTips = [];
+    private string _lastSettingTip = string.Empty;
     private float _uiScale = 1f;
 
     private long _lastSpotifyPollMs = -5000;
@@ -378,6 +381,7 @@ public sealed class DashboardForm : Form
     {
         if (!Visible || WindowState == FormWindowState.Minimized || !_settings.SmoothAnimationsEnabled)
         {
+            _settingTip.Dispose();
             _animTimer.Stop();
             return;
         }
@@ -437,6 +441,8 @@ public sealed class DashboardForm : Form
         }
 
         _mousePos = e.Location;
+        string tip = _settingsOpen ? _settingTips.LastOrDefault(t => t.Bounds.Contains(e.Location)).Text ?? string.Empty : string.Empty;
+        if (tip != _lastSettingTip) { _lastSettingTip = tip; _settingTip.SetToolTip(this, tip); }
 
         for (int i = _clickTargets.Count - 1; i >= 0; i--)
         {
@@ -672,6 +678,7 @@ public sealed class DashboardForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         _clickTargets.Clear();
+        _settingTips.Clear();
         _cardSlotRects.Clear();
         _spotifyVolTrackRect = Rectangle.Empty;
         _sysVolRect = Rectangle.Empty;
@@ -1176,12 +1183,6 @@ public sealed class DashboardForm : Form
                 : GlassSurface(active ? 32 : 16, active ? 22 : 10);
             using var bg = new SolidBrush(fill);
             g.FillPath(bg, path);
-        }
-
-        if (active)
-        {
-            using var bar = new SolidBrush(accent);
-            g.FillRectangle(bar, rect.Left + 2, rect.Top + 12, 3, rect.Height - 24);
         }
 
         Color col = isDanger
@@ -2856,12 +2857,6 @@ public sealed class DashboardForm : Form
             g.FillPath(bg, path);
         }
 
-        if (active)
-        {
-            using var bar = new SolidBrush(accent);
-            g.FillRectangle(bar, rect.Left + 3, rect.Top + 6, 3, rect.Height - 12);
-        }
-
         using var font = new Font("Segoe UI", Px(12.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         using var txt = new SolidBrush(active || hovered ? TextMainColor : TextMutedColor);
         using var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
@@ -3855,6 +3850,8 @@ public sealed class DashboardForm : Form
         using var sBrush = new SolidBrush(TextMutedColor);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         int safeW = Math.Max(1, w);
+        if (!string.IsNullOrWhiteSpace(subtitle))
+            _settingTips.Add((new Rectangle(x, y, safeW, Math.Max(1, (int)Px(38))), title + "\n" + subtitle));
         ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, safeW, Px(19)), sf);
         ResponsiveText.Draw(g, subtitle, sFont, sBrush, new RectangleF(x, y + Px(19), safeW, Px(17)), sf);
     }
