@@ -382,7 +382,6 @@ public sealed class DashboardForm : Form
     {
         if (!Visible || WindowState == FormWindowState.Minimized || !_settings.SmoothAnimationsEnabled)
         {
-            _settingTip.Dispose();
             _animTimer.Stop();
             return;
         }
@@ -656,6 +655,7 @@ public sealed class DashboardForm : Form
     {
         if (disposing)
         {
+            _settingTip.Dispose();
             _animTimer.Stop();
             _animTimer.Dispose();
             _cachedBg?.Dispose();
