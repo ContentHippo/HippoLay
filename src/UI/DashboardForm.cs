@@ -1033,7 +1033,7 @@ public sealed class DashboardForm : Form
             g.DrawString(tag, subFont, tagBrush, tagX, 16, StringFormat.GenericTypographic);
         }
 
-        if (_isUpdating && bounds.Width >= 1180)
+        if (_isUpdating && bounds.Width >= 1180 && !(_settingsOpen && _settingsSection == 4))
         {
             int barW = Math.Clamp(bounds.Width - 640, 180, 340);
             int barX = (bounds.Width - barW) / 2 + 20;
@@ -3386,7 +3386,7 @@ public sealed class DashboardForm : Form
         int rowStep = (int)Px(48);
         y += (int)Px(32);
 
-        DrawToggleListRow(g, x, y, w, "Remote Auto-Update Check", _updateStatusText, _settings.AutoUpdateEnabled, palette.Primary, () =>
+        DrawToggleListRow(g, x, y, w, "Remote Auto-Update Check", _isUpdating ? "Download in progress" : _updateStatusText, _settings.AutoUpdateEnabled, palette.Primary, () =>
         {
             _settings.AutoUpdateEnabled = !_settings.AutoUpdateEnabled;
             ApplyThemeChange();
