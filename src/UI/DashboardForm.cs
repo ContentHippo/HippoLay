@@ -3859,7 +3859,23 @@ public sealed class DashboardForm : Form
             _currentSettingDescription = title + "\n" + subtitle;
             _settingTips.Add((new Rectangle(x, y, safeW, Math.Max(1, (int)Px(38))), _currentSettingDescription));
         }
-        ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, safeW, Px(19)), sf);
+        float titleWidth = safeW;
+        if (!string.IsNullOrWhiteSpace(subtitle) && safeW > Px(40))
+        {
+            float iconSize = Px(14);
+            titleWidth = safeW - iconSize - Px(6);
+            float measured = g.MeasureString(title, tFont, int.MaxValue, StringFormat.GenericTypographic).Width;
+            float iconX = x + Math.Min(measured + Px(5), titleWidth + Px(3));
+            var iconRect = new RectangleF(iconX, y + Px(2), iconSize, iconSize);
+            using var iconPen = new Pen(TextMutedColor, Math.Max(1f, Px(1)));
+            using var iconBrush = new SolidBrush(TextMutedColor);
+            using var iconFont = new Font("Segoe UI", Px(9), FontStyle.Bold, GraphicsUnit.Pixel);
+            using var iconFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawEllipse(iconPen, iconRect);
+            g.DrawString("i", iconFont, iconBrush, iconRect, iconFormat);
+            _settingTips.Add((Rectangle.Ceiling(iconRect), _currentSettingDescription));
+        }
+        ResponsiveText.Draw(g, title, tFont, TextMainBrush, new RectangleF(x, y, titleWidth, Px(19)), sf);
         ResponsiveText.Draw(g, subtitle, sFont, sBrush, new RectangleF(x, y + Px(19), safeW, Px(17)), sf);
     }
 
