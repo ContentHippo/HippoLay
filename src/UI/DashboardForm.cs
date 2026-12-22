@@ -2496,7 +2496,7 @@ public sealed class DashboardForm : Form
     // =========================================================================
     private void DrawSidebarSettings(Graphics g, Rectangle area, DashboardPalette palette)
     {
-        bool portrait = area.Width < 580;
+        bool portrait = area.Width < Math.Max(580, Px(510));
         string[] navItems = portrait
             ? ["Theme", "Dash", "HUD", "Perf", "Updates"]
             : ["Appearance & Audio", "Dashboard Layout", "In-Game HUD", "Gaming & Performance", "Updates"];
@@ -2515,14 +2515,14 @@ public sealed class DashboardForm : Form
         }
         else
         {
-            int railW = (int)Px(205);
+            int railW = Math.Min((int)Px(205), Math.Max(150, area.Width / 3));
             var railRect = new Rectangle(area.Left, area.Top, railW, area.Height);
             DrawCardSurface(g, railRect, palette.CardBg, Color.FromArgb(28, 34, 46));
 
             for (int i = 0; i < navItems.Length; i++)
             {
                 int idx = i;
-                DrawSidebarNavItem(g, new Rectangle(railRect.Left + 8, railRect.Top + 12 + i * 36, railW - 16, 30),
+                DrawSidebarNavItem(g, new Rectangle(railRect.Left + 8, railRect.Top + 12 + i * (int)Px(38), railW - 16, (int)Px(32)),
                     navItems[i], palette.Primary, _settingsSection == idx, () =>
                     {
                         _settingsSection = idx;
@@ -3846,15 +3846,22 @@ public sealed class DashboardForm : Form
         int rowH = (int)Px(42);
         var rowRect = new Rectangle(x, y, w, rowH);
         _clickTargets.Add(new ClickTarget(rowRect, onToggle));
-        DrawSettingRowHeader(g, x, y + 2, w - 54, title, subtitle);
+        if (rowRect.Contains(_mousePos))
+        {
+            using var hover = new SolidBrush(GlassSurface(12, 8));
+            using var hoverPath = CreateRoundedRect(rowRect, Px(6));
+            g.FillPath(hover, hoverPath);
+        }
+        int swW = (int)Px(36), swH = (int)Px(18), swX = x + w - swW, swY = y + (rowH - swH) / 2;
+        DrawSettingRowHeader(g, x, y + 2, w - swW - (int)Px(18), title, subtitle);
 
-        int swW = 36, swH = 18, swX = x + w - swW, swY = y + (rowH - swH) / 2;
         using var trackPath = CreateRoundedRect(new RectangleF(swX, swY, swW, swH), swH / 2f);
         using var trackBrush = new SolidBrush(isOn ? accent : (_settings.IsDayMode ? Color.FromArgb(203, 213, 225) : Color.FromArgb(44, 52, 66)));
         g.FillPath(trackBrush, trackPath);
 
-        float thumbX = isOn ? swX + swW - 15 : swX + 3;
-        g.FillEllipse(Brushes.White, thumbX, swY + 3, 12, 12);
+        float inset = Px(3), thumbSize = swH - inset * 2;
+        float thumbX = isOn ? swX + swW - inset - thumbSize : swX + inset;
+        g.FillEllipse(Brushes.White, thumbX, swY + inset, thumbSize, thumbSize);
 
         using var linePen = new Pen(GlassSurface(24, 22), 1f);
         g.DrawLine(linePen, x, y + rowH + 2, x + w, y + rowH + 2);
