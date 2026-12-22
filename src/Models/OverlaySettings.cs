@@ -86,6 +86,8 @@ public sealed class OverlaySettings
 {
     public OverlayActivationMode ActivationMode { get; set; } = OverlayActivationMode.GamesAutoDetect;
     public OverlayCorner Corner { get; set; } = OverlayCorner.TopLeft;
+    public bool AdvancedHudEnabled { get; set; } = false;
+    public List<HudWidget> HudWidgets { get; set; } = [];
     public bool UseCustomHudPosition { get; set; } = false;
     // Physical-pixel offsets relative to the effective gaming-monitor viewport.
     public int HudOffsetX { get; set; } = 0;

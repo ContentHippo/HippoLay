@@ -15,6 +15,24 @@ public static class AudioCueService
     private static readonly Lazy<byte[]> AlertWav = new(() => BuildToneWav([(880.0, 55, 0.14), (0.0, 35, 0.0), (880.0, 65, 0.14)]));
     private static readonly Lazy<byte[]> MicMuteWav = new(() => BuildToneWav([(540.0, 40, 0.12), (380.0, 55, 0.13)]));
     private static readonly Lazy<byte[]> MicUnmuteWav = new(() => BuildToneWav([(480.0, 35, 0.11), (720.0, 50, 0.13)]));
+    private static readonly object Gate = new();
+    private static readonly Queue<byte[]> Pending = new();
+    private static bool _enabled = true;
+    private static bool _playing;
+    private static SoundPlayer? _active;
+
+    public static void SetEnabled(bool enabled)
+    {
+        lock (Gate)
+        {
+            _enabled = enabled;
+            if (!enabled)
+            {
+                Pending.Clear();
+                try { _active?.Stop(); } catch { }
+            }
+        }
+    }
 
     public static void PlayClick(bool enabled) { if (enabled) PlayAsync(ClickWav.Value); }
     public static void PlayGameHooked(bool enabled) { if (enabled) PlayAsync(GameHookWav.Value); }
@@ -24,17 +42,32 @@ public static class AudioCueService
 
     private static void PlayAsync(byte[] wav)
     {
+        lock (Gate)
+        {
+            if (!_enabled || Pending.Count >= 8) return;
+            Pending.Enqueue(wav);
+            if (_playing) return;
+            _playing = true;
+        }
         _ = Task.Run(() =>
         {
-            try
+            while (true)
             {
-                using var ms = new MemoryStream(wav, writable: false);
-                using var sp = new SoundPlayer(ms);
-                sp.PlaySync();
-            }
-            catch
-            {
-                // Ignore audio playback issues when no audio endpoint exists
+                byte[] next;
+                lock (Gate)
+                {
+                    if (!_enabled || Pending.Count == 0) { _playing = false; return; }
+                    next = Pending.Dequeue();
+                }
+                try
+                {
+                    using var ms = new MemoryStream(next, writable: false);
+                    using var sp = new SoundPlayer(ms);
+                    lock (Gate) { if (!_enabled) continue; _active = sp; }
+                    try { sp.PlaySync(); }
+                    finally { lock (Gate) { _active = null; } }
+                }
+                catch { /* Audio output may be unavailable. */ }
             }
         });
     }
